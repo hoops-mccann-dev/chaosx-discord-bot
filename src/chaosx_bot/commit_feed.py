@@ -44,6 +44,7 @@ DEFAULT_REPOS = ",".join(
         "klimPaskov/Agentic-HOI4-Modding=Agentic HOI4 Modding",
         "klimPaskov/hoi4-agent-tools=HOI4 Agent Tools",
         "klimPaskov/HOI4-Live-Tools=HOI4 Live Tools",
+        "klimPaskov/hoi4-engine-accelerator=HOI4 Engine Accelerator",
         "klimPaskov/hoi4-imagegen-mcp=hoi4-imagegen",
         "klimPaskov/comfyui-hoi4-portraits=ComfyUI HOI4 portraits",
         "klimPaskov/hoi4-factory=HOI4 Factory",
