@@ -13,6 +13,11 @@ owner gate as every `/admin` command (`run_owner_op`):
 - `action:update-rollback` moves the checkout back to the commit before the last update (`git reset --keep`,
   which refuses rather than lose local changes), syncs dependencies when the lock differs, and restarts the same way.
 
+One path owns the pull and the restart: this one. The server's operator agent does not `git pull` or restart the
+unit itself; when it is asked to deploy it runs the same path from a shell, with the same refusals and the same
+rollback record (`python -m chaosx_bot.self_update plan|apply|rollback`). Every start compares the commit the process
+runs with the last one this path deployed; a build that arrived another way is reported to the owner once.
+
 Everything that touches the host goes through an injected ``Runner`` so the tests use a fake git, gh and uv.
 """
 
@@ -21,6 +26,8 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +39,25 @@ DEPENDENCY_FILES = ("uv.lock", "pyproject.toml")
 MAX_COMMITS = 20
 
 Runner = Callable[[Sequence[str], Path, float], Awaitable[tuple[int, str, str]]]
+
+
+def running_commit(root: Path = REPO_ROOT) -> str:
+    """The checkout's HEAD, read once when the process starts: the code that is actually running. '' if unknown."""
+    try:
+        done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def build_line(running: str, checkout: str = "") -> str:
+    """One line for `/admin health`: the running commit, and the checkout when it moved without a restart."""
+    if not running:
+        return "Running build: unknown (no git checkout)."
+    line = f"Running build: `{running[:7]}`."
+    if checkout and checkout != running:
+        line += f" The checkout is at `{checkout[:7]}`: it was moved without a restart."
+    return line
 
 
 async def run(argv: Sequence[str], cwd: Path, timeout: float = 120.0) -> tuple[int, str, str]:
@@ -63,6 +89,7 @@ class Plan:
     plugin_changed: bool = False
     vault_problem: str = ""
     problems: list[str] = field(default_factory=list)
+    running: str = ""  # the commit the process started on; differs from head when the checkout moved without a restart
 
     @property
     def up_to_date(self) -> bool:
@@ -125,8 +152,9 @@ async def _vault_check(runner: Runner, vault: Path | None) -> tuple[bool, str]:
     return True, ""
 
 
-async def plan(runner: Runner, *, repo: str, root: Path = REPO_ROOT, vault: Path | None = None) -> Plan:
-    result = Plan()
+async def plan(runner: Runner, *, repo: str, root: Path = REPO_ROOT, vault: Path | None = None,
+        running: str = "") -> Plan:
+    result = Plan(running=running)
     rc, _o, err = await _git(runner, root, "fetch", "--quiet", "origin", "main")
     if rc != 0:
         result.problems.append(f"git fetch failed ({err.strip()[:160]})")
@@ -153,9 +181,15 @@ async def plan(runner: Runner, *, repo: str, root: Path = REPO_ROOT, vault: Path
 def plan_text(p: Plan) -> str:
     if p.problems and not p.head:
         return "Update check failed: " + "; ".join(p.problems)
+    moved = ""
+    if p.running and p.running != p.head:
+        moved = (f"The process runs `{p.running[:7]}`, but the checkout is at `{p.head[:7]}`: it was moved without a "
+                 "restart. Applying restarts onto the newer one.\n")
     if p.up_to_date:
+        if moved:
+            return moved + f"The checkout is `origin/main`. `/admin jobs action:update-apply` restarts onto it."
         return f"ChaosX runs `{p.head[:7]}`, which is `origin/main`. Nothing to update."
-    lines = [f"Running `{p.head[:7]}` → `origin/main` `{p.target[:7]}` ({len(p.commits)} commit(s)), CI: **{p.ci}**"]
+    lines = [moved + f"Checkout `{p.head[:7]}` → `origin/main` `{p.target[:7]}` ({len(p.commits)} commit(s)), CI: **{p.ci}**"]
     lines += [f"- {c[:110]}" for c in p.commits[:MAX_COMMITS]]
     if len(p.commits) > MAX_COMMITS:
         lines.append(f"- …and {len(p.commits) - MAX_COMMITS} more")
@@ -190,9 +224,13 @@ async def _sync_dependencies(runner: Runner, root: Path) -> str:
 
 
 async def apply(runner: Runner, *, repo: str, db_path: Path | str, root: Path = REPO_ROOT,
-        vault: Path | None = None) -> tuple[bool, str]:
+        vault: Path | None = None, running: str = "") -> tuple[bool, str]:
     """(restart needed, text). Changes nothing unless every check passes."""
-    p = await plan(runner, repo=repo, root=root, vault=vault)
+    p = await plan(runner, repo=repo, root=root, vault=vault, running=running)
+    if p.up_to_date and p.running and p.running != p.head and not p.problems:
+        write_state(state_path(db_path), {"previous": p.running, "current": p.head, "action": "update",
+            "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "reported": False})
+        return True, plan_text(p).split("\n")[0] + f"\nRestarting onto `{p.head[:7]}` now."
     if p.up_to_date or p.blockers:
         return False, plan_text(p) + "\nNothing was changed."
     if p.plugin_changed and vault is not None:
@@ -238,16 +276,61 @@ async def rollback(runner: Runner, *, db_path: Path | str, root: Path = REPO_ROO
 
 
 async def after_restart_text(runner: Runner, *, db_path: Path | str, sync_status: str,
-        root: Path = REPO_ROOT) -> str:
-    """The owner's DM after an update or rollback restart, once; '' when there is nothing to report."""
+        root: Path = REPO_ROOT, running: str = "") -> str:
+    """The owner's DM after a start, once; '' when there is nothing to report.
+
+    After an update or rollback this path made: the commit it runs and the command sync. After a start on a commit
+    this path did not deploy (someone pulled and restarted by hand, or the operator agent did): that it arrived
+    another way, so the two never disagree in silence. The first start with no record only notes the commit."""
     path = state_path(db_path)
     state = read_state(path)
-    if not state or state.get("reported"):
+    head = running or (await _git(runner, root, "rev-parse", "HEAD"))[1].strip()
+    if not head:
         return ""
-    head = (await _git(runner, root, "rev-parse", "HEAD"))[1].strip()
+    if not state:
+        write_state(path, {"current": head, "action": "baseline", "reported": True})
+        return ""
+    if state.get("reported"):
+        if head == str(state.get("current") or ""):
+            return ""
+        state.update({"previous": str(state.get("current") or ""), "current": head, "action": "outside"})
+        write_state(path, state)
+        return (f"ChaosX started on `{head[:7]}`, which did not come through `/admin jobs action:update`. "
+                f"Command sync: {sync_status}. `update-rollback` goes back to `{state['previous'][:7]}`.")
     state["reported"] = True
     write_state(path, state)
     expected = str(state.get("current") or "")
     match = "" if head == expected else f" (expected `{expected[:7]}`)"
     what = "Rollback" if state.get("action") == "rollback" else "Update"
     return f"{what} done: ChaosX now runs `{head[:7]}`{match}. Command sync: {sync_status}."
+
+
+async def _cli(argv: Sequence[str]) -> int:
+    """The same path from a shell, for the server's operator agent: plan | apply | rollback."""
+    import argparse
+
+    from .config import load_settings
+
+    parser = argparse.ArgumentParser(prog="python -m chaosx_bot.self_update", description=__doc__.splitlines()[0])
+    parser.add_argument("verb", choices=("plan", "apply", "rollback"))
+    verb = parser.parse_args(list(argv)).verb
+    settings = load_settings()
+    vault = Path(settings.obsidian_vault_path) if getattr(settings, "obsidian_vault_path", None) else None
+    vault = vault if vault is not None and vault.is_dir() else None
+    restart = False
+    if verb == "plan":
+        text = plan_text(await plan(run, repo=settings.self_update_repo, vault=vault))
+    elif verb == "apply":
+        restart, text = await apply(run, repo=settings.self_update_repo, db_path=settings.db_path, vault=vault)
+    else:
+        restart, text = await rollback(run, db_path=settings.db_path)
+    print(text, flush=True)
+    if restart:
+        from .bot import schedule_chaosx_restart
+
+        await schedule_chaosx_restart(int(datetime.now(timezone.utc).timestamp()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(_cli(sys.argv[1:])))
