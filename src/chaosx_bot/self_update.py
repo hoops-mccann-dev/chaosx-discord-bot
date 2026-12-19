@@ -15,7 +15,8 @@ owner gate as every `/admin` command (`run_owner_op`):
 
 One path owns the pull and the restart: this one. The server's operator agent does not `git pull` or restart the
 unit itself; when it is asked to deploy it runs the same path from a shell, with the same refusals and the same
-rollback record (`python -m chaosx_bot.self_update plan|apply|rollback`). Every start compares the commit the process
+rollback record (`/home/ubuntu/.local/bin/uv run python -m chaosx_bot.self_update plan|apply|rollback`
+in the bot checkout; the service user's PATH has no uv). Every start compares the commit the process
 runs with the last one this path deployed; a build that arrived another way is reported to the owner once.
 
 Everything that touches the host goes through an injected ``Runner`` so the tests use a fake git, gh and uv.
@@ -108,6 +109,8 @@ class Plan:
             found.append(f"CI for {self.target[:7]} is {self.ci}, not green")
         if self.vault_problem:
             found.append(self.vault_problem)
+        if self.dependencies_changed and not find_uv():
+            found.append(UV_MISSING + ": the lock changed, so nothing is changed until uv is installed")
         return found
 
 
@@ -216,9 +219,23 @@ def write_state(path: Path, state: dict) -> None:
     path.write_bytes(json.dumps(state, sort_keys=True).encode("utf-8"))
 
 
+UV_MISSING = "uv not found (not on PATH, not in ~/.local/bin), dependencies not synced"
+
+
+def find_uv() -> str:
+    """uv on PATH, else the installer's ~/.local/bin/uv (the service user's PATH has none); '' when neither exists."""
+    found = shutil.which("uv")
+    if found:
+        return found
+    local = Path.home() / ".local" / "bin" / "uv"
+    return str(local) if local.is_file() else ""
+
+
 async def _sync_dependencies(runner: Runner, root: Path) -> str:
     """'' when done; else the problem."""
-    uv = shutil.which("uv") or str(Path.home() / ".local" / "bin" / "uv")
+    uv = find_uv()
+    if not uv:
+        return UV_MISSING + "."
     rc, _o, err = await runner([uv, "sync", "--frozen"], root, 600)
     return "" if rc == 0 else f"`uv sync --frozen` failed (exit {rc}): {err.strip()[:200]}"
 
@@ -262,6 +279,8 @@ async def rollback(runner: Runner, *, db_path: Path | str, root: Path = REPO_ROO
     if head == previous:
         return False, f"ChaosX already runs `{previous[:7]}`."
     changed = (await _git(runner, root, "diff", "--name-only", head, previous, "--", *DEPENDENCY_FILES))[1]
+    if changed.strip() and not find_uv():
+        return False, UV_MISSING + ": the lock differs, so nothing was changed."
     rc, _o, err = await _git(runner, root, "reset", "--keep", previous)
     if rc != 0:
         return False, f"`git reset --keep {previous[:7]}` refused ({err.strip()[:200]}). Nothing was changed."
