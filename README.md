@@ -64,7 +64,7 @@ uv run chaosx-bot
 
 Event-chain rendering also requires Graphviz (`dot`; on Debian/Ubuntu: `sudo apt install graphviz`).
 
-Focus-tree, event-chain, technology, interface and scripted-GUI rendering, and `/docs`, all run through the HOI4 Agent Tools MCP server (4.x, Node.js 22.19 or newer, or 24). The default launcher is `npx -y hoi4-agent-tools@4.12.0`. The mod is one workspace: the bot passes its name (`CHAOSX_FOCUS_MCP_WORKSPACE_NAME`, default `chaos_redux`) to every tool call, and 4.x resolves it by itself (there is no workspace listing tool any more). For a local checkout of the server instead:
+Focus-tree, event-chain, technology, interface and scripted-GUI rendering, and `/docs`, all run through the HOI4 Agent Tools MCP server (4.x, Node.js 22.19 or newer, or 24). The default launcher is `npx -y hoi4-agent-tools@4.22.3`. The mod is one workspace: the bot passes its name (`CHAOSX_FOCUS_MCP_WORKSPACE_NAME`, default `chaos_redux`) to every tool call, and 4.x resolves it by itself (there is no workspace listing tool any more). For a local checkout of the server instead:
 
 ```bash
 cd /path/to/hoi4-agent-tools
