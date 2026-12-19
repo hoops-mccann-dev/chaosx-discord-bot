@@ -132,3 +132,46 @@ def test_send_log_line_names_only_the_accepted_and_refused_counts():
     assert usage_totals.send_log_line({"days": 1, "send": {"sent": 4, "refused": 1, "kept": 0, "status": "ok"}}) == "[usage] accepted 4, refused 1"
     assert usage_totals.send_log_line({"days": 0, "send": {"sent": 0, "refused": 0, "kept": 2, "status": "down"}}) == ""
     assert usage_totals.send_log_line({"days": 0}) == ""
+
+
+def _archive(db: Path, rows: list[tuple[int, int, str, str]]) -> None:
+    """message_archive rows (message id, author id, text, created_at) in help channel 55; author 9 is the bot."""
+    import sqlite3
+
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',"
+        " first_seen_at TEXT, last_seen_at TEXT NOT NULL DEFAULT '', is_bot INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '');"
+        "CREATE TABLE IF NOT EXISTS message_archive (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL,"
+        " channel_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author_name TEXT NOT NULL, content TEXT NOT NULL,"
+        " created_at TEXT NOT NULL);"
+        "INSERT OR IGNORE INTO users (user_id, display_name, is_bot) VALUES (9, 'ChaosX', 1);"
+    )
+    conn.executemany("INSERT INTO message_archive (message_id, channel_id, author_id, author_name, content, created_at)"
+        " VALUES (?, 55, ?, ?, ?, ?)", [(m, a, NAME, t, c) for m, a, t, c in rows])
+    conn.commit()
+    conn.close()
+
+
+def test_help_questions_nobody_answered_count_per_category_without_text(tmp_path: Path):
+    from datetime import datetime, timezone
+
+    totals = _totals(tmp_path)
+    totals.help_channel_ids = (55,)
+    totals.owner_id = 1
+    _archive(tmp_path / "bot.db", [
+        (1, MEMBER_ID, "how do I install the agentic setup on linux? " + SECRET, "2026-12-18T10:00:00+00:00"),  # nobody
+        (2, OTHER_ID, "why does my focus tree render with overlapping focuses?", "2026-12-18T12:00:00+00:00"),
+        (3, 777, "set the positions or let the tool place them automatically", "2026-12-18T12:20:00+00:00"),  # a human answer
+        (4, OTHER_ID, "where is the event editor in the setup app?", "2026-12-18T15:00:00+00:00"),
+        (5, 9, "It is under Tools, then Events.", "2026-12-18T15:01:00+00:00"),  # the bot answered
+        (6, 1, "how do I test this one more time?", "2026-12-18T16:00:00+00:00"),  # the owner's own question
+    ])
+    assert totals.count_unanswered(datetime(2026, 12, 19, 3, 0, tzinfo=timezone.utc)) == 0  # window not over yet
+    assert totals.count_unanswered(datetime(2026, 12, 19, 7, 0, tzinfo=timezone.utc)) == 1
+    assert totals.count_unanswered(datetime(2026, 12, 19, 9, 0, tzinfo=timezone.utc)) == 0  # a day is counted once
+    records = totals.records_for("2026-12-18")
+    assert [(r["outcome"], r["counts"]["turns"], r["tools_used"]) for r in records] == [("abandoned", 1, [])]
+    leaving = json.dumps(records)
+    for leaked in (NAME, str(MEMBER_ID), "Hollyland", "agentic setup"):  # "linux" is the record's own os field
+        assert leaked not in leaving

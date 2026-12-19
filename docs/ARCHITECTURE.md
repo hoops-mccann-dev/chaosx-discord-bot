@@ -193,6 +193,11 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
   - A member's 👎 on an answer turns their latest `worked` question of that category today into `failed`
     (`usage_totals.note_dislike`, from the panel button and the reaction).
   - Corrections go through `/admin jobs action:corrections`, which turns them into doc fixes.
+  - Help-center questions that nobody answered are counted per category as outcome `abandoned`
+    (`usage_totals.count_unanswered`, `feedback_loop.questions_without_reply`). Such a question contains a "?" and
+    gets no reply from the bot, the owner or another member within 6 hours and before the next member's question.
+    Each day is counted once, after its window has passed. No text, names or ids are kept, only the hashed member
+    key every question has, so the opt-out applies.
   - `collect_gaps` stays for the owner's offline `scripts/feedback_report.py`.
 - `knowledge_gaps` is retired too. It opened a "gap" when three 👎 shared a topic word, but it ignored reactions,
   never counted distinct members, and nothing ever resolved a gap. A 👎 now reaches the records as a failure; the

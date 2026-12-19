@@ -21,7 +21,7 @@ import hashlib
 import re
 import secrets
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -47,6 +47,9 @@ CREATE INDEX IF NOT EXISTS idx_usage_questions_day ON usage_questions(day);
 CREATE TABLE IF NOT EXISTS usage_optout (
     member_key TEXT PRIMARY KEY,
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage_unanswered_days (
+    day TEXT PRIMARY KEY
 );
 """
 
@@ -119,6 +122,9 @@ class UsageTotals:
         self.enabled = enabled
         self.client_version = client_version if usage_record.SEMVER.match(client_version or "") else "0.0.0"
         self.model_family = model_family(model)
+        # Set by the bot: the help channels whose unanswered member questions are counted, and who is not a member.
+        self.help_channel_ids: tuple[int, ...] = ()
+        self.owner_id = 0
         with contextlib.closing(_db_connect(self.db_path)) as conn:
             conn.executescript(SCHEMA)
             conn.commit()
@@ -221,6 +227,43 @@ class UsageTotals:
             return bool(changed)
         return False
 
+    def count_unanswered(self, now: datetime | None = None, *, window_hours: int = 6) -> int:
+        """Help-center questions that no human or bot answered, counted per category as ``abandoned`` (no text, no
+        ids: only the hashed member key, like every question). A day is counted once, after its last question's
+        window has passed; at most the last seven days, and never history from before this ran. Never raises."""
+        if not self.enabled or not self.help_channel_ids:
+            return 0
+        from . import feedback_loop
+
+        now = now or datetime.now(timezone.utc)
+        added = 0
+        with contextlib.suppress(Exception):
+            with contextlib.closing(_db_connect(self.db_path)) as conn:
+                last = conn.execute("SELECT MAX(day) FROM usage_unanswered_days").fetchone()[0]
+                newest = (now - timedelta(hours=window_hours)).date() - timedelta(days=1)
+                first = (datetime.strptime(last, "%Y-%m-%d").date() + timedelta(days=1)) if last else newest
+                first = max(first, newest - timedelta(days=6))
+                day = first
+                while day <= newest:
+                    start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+                    found = feedback_loop.questions_without_reply(
+                        conn, start=start, end=start + timedelta(days=1), channel_ids=self.help_channel_ids,
+                        skip_authors=[self.owner_id] if self.owner_id else [], window_seconds=window_hours * 3600,
+                    )
+                    for author, text in found:
+                        if self.opted_out(author):
+                            continue
+                        conn.execute(
+                            "INSERT INTO usage_questions (day, member_key, category, outcome, missing_capability, tool,"
+                            " fault_code) VALUES (?, ?, ?, 'abandoned', 0, '', '')",
+                            (day.isoformat(), self.member_key(author), category_for(text)),
+                        )
+                        added += 1
+                    conn.execute("INSERT OR IGNORE INTO usage_unanswered_days (day) VALUES (?)", (day.isoformat(),))
+                    conn.commit()
+                    day += timedelta(days=1)
+        return added
+
     # -- the daily records -----------------------------------------------------------------------------------------
 
     def records_for(self, day: str) -> list[dict[str, Any]]:
@@ -265,6 +308,7 @@ class UsageTotals:
         result: dict[str, Any] = {"days": 0, "emitted": 0, "invalid": 0}
         if not self.enabled:
             return result
+        result["unanswered"] = self.count_unanswered()
         today = today or _today()
         with contextlib.closing(_db_connect(self.db_path)) as conn:
             days = [r[0] for r in conn.execute("SELECT DISTINCT day FROM usage_questions WHERE day < ? ORDER BY day", (today,))]
