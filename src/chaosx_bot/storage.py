@@ -1469,6 +1469,14 @@ class Store:
             ).fetchall()
         return {int(row[0]): int(row[1]) for row in rows}
 
+    async def idea_voters(self, submission_id: int) -> list[int]:
+        """The members who voted for an idea (they follow its issue once it is accepted)."""
+        async with self._connect() as db:
+            rows = await (
+                await db.execute("SELECT user_id FROM idea_votes WHERE submission_id = ?", (int(submission_id),))
+            ).fetchall()
+        return [int(row[0]) for row in rows]
+
     async def set_idea_promoted(self, *, submission_id: int, promoted_path: str) -> None:
         async with self._connect() as db:
             await db.execute(

@@ -91,7 +91,7 @@ These are behavioural contracts, not cosmetic preferences; each has tests.
   mention renders the name without pinging; the last post getting no reply backs off for a day. State lives in
   `operational_state` under `bot_spam_banter`.
 
-## Tool faults reach upstream, through the owner (D-394, D-395, D-396; 2026-12-19)
+## Tool faults reach upstream automatically, capped (D-394, D-395, D-396; 2026-12-19)
 
 - **What is recorded.** Every HOI4 Agent Tools call goes through `focus_trees.recorded_call` and `_structured_content`.
   A `blocked` or `error` result, or a raised failure, becomes a row in `tool_faults`: tool, version (from the pinned
@@ -152,3 +152,19 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
 - **The loop closes on the member.** The three-hourly follow-up DMs the reporter and every follower once when the
   issue is closed as completed, says it was closed as fixed (not that it is fixed in their version), and asks them to
   say so if it still happens, which re-enters triage as a regression.
+
+## Accepted ideas become issues their author and voters follow (D-396; 2026-12-19)
+
+- **The gap.** The idea pipeline stopped at the owner's buttons. Nothing tied a `planned` idea to the work that
+  builds it, so `In the mod` was set by hand or never, and votes changed nothing after the tally.
+- **Accepted means filed.** When the owner moves an idea to `planned` (the button on its post, `/admin ideas
+  action:status` or `action:promote`), `idea_issues` and `ChaosXBot._file_idea_issue` file one issue in
+  `CHAOSX_GITHUB_REPO`. Its text is the reviewed title and draft, scrubbed by `auto_issues.scrub_evidence` (mentions,
+  Discord ids, home folders, emails, tokens), plus the vote count. The author's name and id are never in it.
+  The owner's move is the yes; no member action files anything. There is one issue per idea ever (`idea_issues`).
+- **Followers.** The author is the issue's reporter and every voter a follower (`feedback_loop`). The author's
+  "now Planned" DM carries the link.
+- **Done.** `routine_issue_followup` checks the issue. Closed as completed, it DMs the author and voters once
+  ("The event idea ... that you filed or voted for is done") and `_idea_issue_fixed` moves the idea to `shipped`,
+  with its award and a line on the idea's post. Closed as not planned tells nobody and changes nothing; a declined
+  idea stays declined. `CHAOSX_IDEA_ISSUES_ENABLED=false` turns it off.

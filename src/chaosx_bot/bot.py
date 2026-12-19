@@ -268,6 +268,7 @@ from .ideas import (
     MAX_SUBMISSIONS_PER_WEEK,
     OPEN_STATUSES,
     BUILDING,
+    DECLINED,
     PLANNED,
     REVIEW_BUTTONS,
     SHIPPED,
@@ -377,7 +378,7 @@ from . import answer_panel
 from . import banter_budget
 from . import engagement
 from . import bot_spam_banter, chat_gate, knowledge_gaps, member_memory, moderation_cases, moderation_guard, output_guard
-from . import tool_faults, tooling_sync, usage_totals
+from . import idea_issues, tool_faults, tooling_sync, usage_totals
 from . import server_map, sticky, tool_releases
 from . import server_live
 from . import owner_ops
@@ -4529,6 +4530,8 @@ class ChaosXBot(discord.Client):
         await self.store.set_idea_status(
             submission_id=submission_id, status=status, note=note, reviewer_id=int(interaction.user.id)
         )
+        issue_line = await self._file_idea_issue(submission_id) if status == PLANNED else ""
+        issue_url = idea_issues.issue_for(self.settings.db_path, submission_id) if issue_line else ""
         line = status_line(status=status, note=note)
         announced = ""
         channel_id, message_id = row.get("forum_channel_id"), row.get("forum_message_id")
@@ -4548,6 +4551,7 @@ class ChaosXBot(discord.Client):
                     f"Your event idea `#{submission_id}` is now **{status_label(status)}**"
                     + (f" — {note}" if note else "")
                     + "."
+                    + (f" It is tracked at {issue_url}, and I will tell you here when it is done." if issue_url else "")
                 )
                 author_notified = "author told privately"
             except (discord.Forbidden, discord.HTTPException, AttributeError):
@@ -4572,6 +4576,8 @@ class ChaosXBot(discord.Client):
             parts.append(announced)
         if author_notified:
             parts.append(author_notified)
+        if issue_line:
+            parts.append(issue_line)
         if awarded:
             parts.append("chaos credited to the author")
         await interaction.followup.send("\n".join(parts), ephemeral=True, allowed_mentions=safe_allowed_mentions())
@@ -4671,6 +4677,7 @@ class ChaosXBot(discord.Client):
         await self.store.set_idea_status(
             submission_id=int(submission_id), status=PLANNED, note=f"promoted to event {event_id:03d}"
         )
+        issue_line = await self._file_idea_issue(int(submission_id))
         refresh_vault_indexes(
             vault_path=self.settings.obsidian_vault_path,
             event_specs_folder=self.settings.community_event_specs_folder,
@@ -4690,7 +4697,69 @@ class ChaosXBot(discord.Client):
             f"Promoted `#{submission_id}` to event **{event_id:03d} - {spec_title}** "
             f"(`{note.path.name}`), status set to Planned"
             + (", with chaos credited to the author." if awarded else ".")
+            + (f"\n{issue_line}" if issue_line else "")
         )
+
+    async def _file_idea_issue(self, submission_id: int) -> str:
+        """An idea moved to Planned by the owner becomes one issue its author and voters follow (idea_issues).
+        Returns a line for the owner's reply, or '' when the feature is off. Never raises."""
+        settings = self.settings
+        if not getattr(settings, "idea_issues_enabled", False):
+            return ""
+        try:
+            existing = await asyncio.to_thread(idea_issues.issue_for, settings.db_path, submission_id)
+            if existing:
+                return f"Issue already tracked: {existing}"
+            row = await self.store.idea_submission(int(submission_id))
+            if row is None:
+                return ""
+            author_id = int(row.get("user_id") or 0)
+            voters = [v for v in dict.fromkeys(await self.store.idea_voters(int(submission_id))) if v != author_id]
+            title, body, problems = idea_issues.issue_text(row, votes=len(voters))
+            if problems:
+                return "Issue not filed: the idea text still has " + ", ".join(problems) + ". Edit the draft first."
+            repo = settings.github_repo
+            ok, output = await create_github_issue(repo, title=title, body=body)
+            if not ok:
+                return f"Issue not filed (`gh`: {output[:200]})."
+            url = await asyncio.to_thread(
+                idea_issues.remember, settings.db_path, submission_id=int(submission_id), url_text=output, title=title,
+                author_id=author_id, voter_ids=voters,
+            )
+            if not url:
+                return f"Issue filed, but its link was not understood: {output[:200]}"
+            await self.store.audit(
+                actor_id=int(settings.owner_id or 0), guild_id=settings.allowed_guild_id, channel_id=None,
+                command="idea issue", summary=f"#{submission_id} -> {url} ({len(voters)} voter(s) follow)",
+            )
+            return f"Issue filed: {url} (the author and {len(voters)} voter(s) follow it)."
+        except Exception as exc:
+            idea_logger.warning("idea issue for #%s failed: %s", submission_id, type(exc).__name__)
+            return f"Issue not filed ({type(exc).__name__})."
+
+    async def _idea_issue_fixed(self, issue: dict[str, Any]) -> None:
+        """An idea's issue was closed as completed: the idea is in the mod (status, award, a line on its post)."""
+        if issue.get("source") != idea_issues.SOURCE:
+            return
+        submission_id = await asyncio.to_thread(
+            idea_issues.idea_for, self.settings.db_path, str(issue["repo"]), int(issue["number"])
+        )
+        row = await self.store.idea_submission(submission_id) if submission_id else None
+        if row is None or str(row.get("status")) in {SHIPPED, DECLINED}:
+            return
+        note = "its issue was closed as done"
+        await self.store.set_idea_status(submission_id=submission_id, status=SHIPPED, note=note)
+        await self._award_contribution(
+            user_id=int(row.get("user_id") or 0), kind=f"idea_{SHIPPED}", ref=f"idea:{submission_id}:{SHIPPED}",
+            guild_id=None, channel_id=self.settings.community_event_ideas_channel_id,
+        )
+        channel_id, message_id = row.get("forum_channel_id"), row.get("forum_message_id")
+        if channel_id and message_id:
+            try:
+                channel = self.get_channel(int(channel_id)) or await self.fetch_channel(int(channel_id))
+                await channel.send(status_line(status=SHIPPED, note=note), allowed_mentions=safe_allowed_mentions())
+            except (discord.Forbidden, discord.HTTPException):
+                pass
 
     async def _testing_families(self) -> dict[str, list[tuple[str, str]]]:
         """The whole ballot, by family: every catalog object marked `Needs Testing` plus nominations.
@@ -5992,7 +6061,8 @@ class ChaosXBot(discord.Client):
                 name=spec.name, action="skipped", detail=f"preview: {len(waiting)} tracked issue(s) not yet fixed"
             )
         summary = await feedback_loop.run_issue_followup(
-            db_path, fetch_state=feedback_loop.github_issue_state, send_dm=self._dm_member
+            db_path, fetch_state=feedback_loop.github_issue_state, send_dm=self._dm_member,
+            on_fixed=self._idea_issue_fixed,
         )
         now = utcnow().isoformat()
         await self.store.record_routine_post(spec.name, checked_at=now, status="checked", detail=summary.detail())
@@ -14228,6 +14298,10 @@ def register_commands(bot: ChaosXBot) -> None:
                     f"`#{submission_id}` set to {status_label(status)}"
                     + (f" (+{awarded:g} chaos)" if awarded else "")
                 )
+                if status == PLANNED:
+                    issue_line = await bot._file_idea_issue(int(submission_id))
+                    if issue_line:
+                        lines.append(issue_line)
         if action == "promote":
             if not submission_id:
                 lines.append("Give `submission_id:<n>`.")
