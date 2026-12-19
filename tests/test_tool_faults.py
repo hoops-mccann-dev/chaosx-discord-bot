@@ -25,7 +25,7 @@ MEMBER_ID = "123456789012345678"
 
 KIT_CANDIDATES = [
     os.environ.get("CHAOSX_TEST_KIT_REPORTER", ""),
-    str(Path(__file__).resolve().parents[2] / "kit-wt-lessons2" / ".tools" / "report_fault.py"),
+    str(Path(__file__).resolve().parents[2] / "kit-wt-lessons3" / ".tools" / "report_fault.py"),
     str(Path(__file__).resolve().parents[2] / "agentic-hoi4-modding" / ".tools" / "report_fault.py"),
 ]
 KIT_REPORTER = next((Path(p) for p in KIT_CANDIDATES if p and Path(p).is_file()), None)

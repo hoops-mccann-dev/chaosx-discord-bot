@@ -280,11 +280,21 @@ def find_reporter(explicit: str, extra_roots: str) -> Path | None:
 
 
 def load_reporter(path: Path) -> ModuleType:
+    """Load the kit's reporter. It imports its own helpers as ``lib.*`` from its ``.tools`` folder (the shared
+    ``lib/usage_record.py`` among them), so that folder is on ``sys.path`` while it loads; the bot has no ``lib``."""
+    import sys
+
     spec = importlib.util.spec_from_file_location("chaosx_kit_report_fault", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path.name}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    tools_dir = str(Path(path).resolve().parent)
+    sys.path.insert(0, tools_dir)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        with contextlib.suppress(ValueError):
+            sys.path.remove(tools_dir)
     return module
 
 
