@@ -232,12 +232,17 @@ def find_uv() -> str:
 
 
 async def _sync_dependencies(runner: Runner, root: Path) -> str:
-    """'' when done; else the problem."""
+    """'' when done; else the problem.
+
+    `--inexact` keeps packages the lock does not list. The host venv carries runtime extras installed with
+    `uv pip install` (pynacl, davey, faster-whisper, edge-tts, yt-dlp, av<19, pytest; see chaosx-micro-setup.sh),
+    and an exact sync removes them: voice, video transcripts and the on-host test suite break with no error at start.
+    """
     uv = find_uv()
     if not uv:
         return UV_MISSING + "."
-    rc, _o, err = await runner([uv, "sync", "--frozen"], root, 600)
-    return "" if rc == 0 else f"`uv sync --frozen` failed (exit {rc}): {err.strip()[:200]}"
+    rc, _o, err = await runner([uv, "sync", "--frozen", "--inexact"], root, 600)
+    return "" if rc == 0 else f"`uv sync --frozen --inexact` failed (exit {rc}): {err.strip()[:200]}"
 
 
 async def apply(runner: Runner, *, repo: str, db_path: Path | str, root: Path = REPO_ROOT,
