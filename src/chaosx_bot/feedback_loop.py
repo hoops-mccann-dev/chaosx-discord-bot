@@ -1061,19 +1061,6 @@ def unanswered_questions(
     return out
 
 
-def open_knowledge_gaps(conn: sqlite3.Connection, *, limit: int = 8) -> list[tuple[str, int, str]]:
-    if not _table_exists(conn, "knowledge_gaps"):
-        return []
-    return [
-        (str(t), int(d), str(q))
-        for t, d, q in conn.execute(
-            "SELECT topic, dislikes, sample_question FROM knowledge_gaps WHERE status = 'open' "
-            "ORDER BY dislikes DESC, updated_at DESC LIMIT ?",
-            (limit,),
-        )
-    ]
-
-
 def display_names(conn: sqlite3.Connection) -> dict[int, str]:
     if not _table_exists(conn, "users"):
         return {}
@@ -1108,7 +1095,6 @@ def collect_gaps(
         "repeated": repeated,
         "unanswered": unanswered,
         "corrections": corrections,
-        "knowledge_gaps": open_knowledge_gaps(conn),
         "doc_hints": doc_hints(gap_questions),
         "names": display_names(conn),
     }
@@ -1249,13 +1235,11 @@ def build_report(
         out.append(f"- {row['created_at'][:16]} {who(row['user_id'])}: {_one_line(row['text'], 200)}")
 
     out += ["", "## Docs that likely lack the answer"]
-    if not gaps["doc_hints"] and not gaps["knowledge_gaps"]:
+    if not gaps["doc_hints"]:
         out.append("_Nothing stands out._")
     for hint in gaps["doc_hints"]:
         project = hint["project"]
         out.append(f"- {project.name} (`{project.repo}` README): {hint['count']} question(s) — e.g. {'; '.join(hint['examples'])}")
-    for topic, dislikes, sample in gaps["knowledge_gaps"]:
-        out.append(f"- open knowledge gap `{topic}` ({dislikes} 👎): {_one_line(sample, 150)}")
 
     out += ["", "## Auto-issue triage and filed issues"]
     if not triage and not issues:

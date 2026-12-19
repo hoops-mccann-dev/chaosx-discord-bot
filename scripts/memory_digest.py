@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from chaosx_bot import knowledge_gaps, member_memory, moderation_cases  # noqa: E402
+from chaosx_bot import member_memory, moderation_cases  # noqa: E402
 from chaosx_bot.config import load_settings  # noqa: E402
 
 API = "https://discord.com/api/v10"
@@ -54,13 +54,6 @@ def build_report(db_path: Path, *, days: int) -> str:
         lines.append("")
         lines.append("**Newest facts**")
         lines.extend(f"- {fact[:160]}" for fact in data["recent_facts"][:6])
-    gaps = knowledge_gaps.open_gaps(db_path, limit=5)
-    lines.append("")
-    if gaps:
-        lines.append("**Docs gaps from 👎**")
-        lines.extend(f"- “{topic}” — {count} dislike(s) — e.g. {(sample or '')[:80]}" for topic, count, sample in gaps)
-    else:
-        lines.append("**Docs gaps** — none open.")
     quiet = data["quiet_members"]
     if quiet:
         lines.append("")

@@ -376,7 +376,7 @@ from . import ask_api
 from . import answer_panel
 from . import banter_budget
 from . import engagement
-from . import bot_spam_banter, chat_gate, knowledge_gaps, member_memory, moderation_cases, moderation_guard, output_guard
+from . import bot_spam_banter, chat_gate, member_memory, moderation_cases, moderation_guard, output_guard
 from . import correction_fixes, idea_issues, self_update, tool_faults, tooling_sync, usage_totals
 from . import server_map, sticky, tool_releases
 from . import server_live
@@ -14719,10 +14719,6 @@ def register_commands(bot: ChaosXBot) -> None:
         if feedback_days > 0:
             try:
                 text += block(section(f"Answer feedback (last {feedback_days}d)"), engagement.feedback_summary(settings.db_path, days=min(feedback_days, 365)))
-                gaps = knowledge_gaps.open_gaps(settings.db_path)
-                if gaps:
-                    gap_lines = [f"- “{topic}” — {count} 👎 — e.g. {(sample or '')[:90]}" for topic, count, sample in gaps]
-                    text += block(section("Open knowledge gaps"), "\n".join(gap_lines))
             except Exception as exc:
                 text += block(section("Answer feedback"), f"Could not read: `{type(exc).__name__}`")
         await bot.store.audit(actor_id=interaction.user.id, guild_id=interaction.guild_id, channel_id=interaction.channel_id, command="admin health", summary="health check")
