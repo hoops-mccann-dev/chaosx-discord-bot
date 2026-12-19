@@ -106,6 +106,34 @@ class FaultSignature:
         return "tool"
 
 
+def installed_version(command: str, args: str) -> tuple[str, str]:
+    """(version, where it came from) of the Agent Tools the launcher really runs.
+
+    A pin in the arguments (``-y hoi4-agent-tools@4.22.3``) wins. Otherwise a path in the command or arguments (a
+    local install such as ``node /home/ubuntu/mcp4/node_modules/hoi4-agent-tools/dist/index.js``, or a folder with
+    ``node_modules/hoi4-agent-tools``) is followed to the package's own package.json. ('', reason) when unknown."""
+    pinned = version_from_args(args)
+    if pinned != "unpinned":
+        return pinned, "pinned in CHAOSX_FOCUS_MCP_ARGS"
+    parts: list[str] = [command or ""]
+    with contextlib.suppress(ValueError):
+        parts += shlex.split(args or "")
+    for part in parts:
+        if not part or part.startswith("-"):
+            continue
+        path = Path(part).expanduser()
+        if not path.exists():
+            continue
+        candidates = [path / "node_modules" / "hoi4-agent-tools" / "package.json"]
+        candidates += [parent / "package.json" for parent in [path, *path.parents][:8]]
+        for candidate in candidates:
+            with contextlib.suppress(OSError, ValueError):
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("name") == "hoi4-agent-tools" and data.get("version"):
+                    return str(data["version"]), f"installed at {candidate.parent}"
+    return "", "no version pin in CHAOSX_FOCUS_MCP_ARGS and no hoi4-agent-tools package.json on its paths"
+
+
 def version_from_args(args: str) -> str:
     """The pinned Agent Tools version from the launcher arguments (``-y hoi4-agent-tools@4.12.0``), else ``unpinned``."""
     with contextlib.suppress(ValueError):

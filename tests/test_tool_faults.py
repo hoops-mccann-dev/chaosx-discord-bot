@@ -277,3 +277,15 @@ async def test_raised_failure_summary_names_the_call_not_the_message(store):
     summary = tool_faults.fault_summary(caught.value)
     assert summary == "hoi4-agent-tools 4.12.0 hoi4.reference_read exception EXCEPTION_RuntimeError"
     assert tool_faults.fault_summary(ValueError(MEMBER_TEXT)) == "ValueError"
+
+
+def test_installed_version_follows_a_local_install_and_prefers_a_pin(tmp_path):
+    package = tmp_path / "mcp4" / "node_modules" / "hoi4-agent-tools"
+    (package / "dist").mkdir(parents=True)
+    (package / "package.json").write_text('{"name": "hoi4-agent-tools", "version": "4.12.0"}', encoding="utf-8")
+    (package / "dist" / "index.js").write_text("", encoding="utf-8")
+    script = (package / "dist" / "index.js").as_posix()  # shlex would eat Windows backslashes
+    assert tool_faults.installed_version("node", script) == ("4.12.0", f"installed at {package}")
+    assert tool_faults.installed_version("npx", f"--prefix {(tmp_path / 'mcp4').as_posix()} hoi4-agent-tools")[0] == "4.12.0"
+    assert tool_faults.installed_version("npx", "-y hoi4-agent-tools@4.22.3") == ("4.22.3", "pinned in CHAOSX_FOCUS_MCP_ARGS")
+    assert tool_faults.installed_version("node", "/nowhere/index.js")[0] == ""

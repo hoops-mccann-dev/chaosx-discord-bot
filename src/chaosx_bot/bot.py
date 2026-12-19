@@ -2388,7 +2388,7 @@ class ChaosXBot(discord.Client):
             try:
                 self.fault_store = tool_faults.FaultStore(settings.db_path)
                 tool_faults.install(
-                    tool_faults.FaultRecorder(self.fault_store, version=tool_faults.version_from_args(settings.focus_mcp_args))
+                    tool_faults.FaultRecorder(self.fault_store, version=tool_faults.installed_version(settings.focus_mcp_command, settings.focus_mcp_args)[0] or "unpinned")
                 )
             except Exception as exc:  # noqa: BLE001 - fault recording is optional and must not stop the bot
                 print(f"ChaosX tool-fault recording off: {type(exc).__name__}", flush=True)
@@ -3984,13 +3984,19 @@ class ChaosXBot(discord.Client):
                 tier_logger.info("could not remove tier role from bot %s: %s", member.id, exc)
         return removed
 
-    async def _apply_chaosx_role_color(self, guild: discord.Guild, report: dict[str, Any]) -> None:
-        """Keep the bot's own role in the mod's red (Hoops 2026-09-23)."""
+    async def _apply_chaosx_role_color(self, guild: discord.Guild, report: dict[str, Any], *, force: bool = False) -> None:
+        """Keep the bot's own role in the mod's red (Hoops 2026-09-23).
+
+        Once Discord refuses, the hourly pass stops asking until the role or the colour changes: the refusal is
+        logged once, not every pass, so it cannot hide real warnings. `/admin tiers action:roles` still says it."""
         wanted = int(getattr(self.settings, "chaosx_role_color", 0) or 0)
         role = guild.me.top_role if guild.me is not None else None
         if not wanted or role is None or role.is_default():
             return
         if int(role.colour.value or 0) == wanted:
+            return
+        refused_key = (int(role.id), wanted)
+        if not force and getattr(self, "_role_colour_refused", None) == refused_key:
             return
         try:
             await role.edit(colour=discord.Colour(wanted), reason="ChaosX bot role colour")
@@ -3998,6 +4004,7 @@ class ChaosXBot(discord.Client):
         except discord.Forbidden:
             # Discord refuses point-blank: a bot can never edit the role it wears, because that role is
             # its highest. Either the owner sets the colour once, or the bot gets a role above ChaosX.
+            self._role_colour_refused = refused_key
             report["failed"].append(
                 f"role colour: the bot cannot edit its own role ({role.name}) - set #{wanted:06X} once in "
                 "Server Settings > Roles, or give the bot a role above it so it can do it itself"
@@ -5464,7 +5471,7 @@ class ChaosXBot(discord.Client):
         # The bot itself never wears a chaos tier (Hoops 2026-09-23): it is the ladder's keeper, not a
         # climber, and a tier colour on the bot would also fight its own role colour.
         report["bot_roles_removed"] = await self._strip_bot_tier_roles(guild, roles)
-        await self._apply_chaosx_role_color(guild, report)
+        await self._apply_chaosx_role_color(guild, report, force=force)
         ladder = [name for name, _threshold in TIERS]
         upgrades: list[tuple[discord.Member, str, str]] = []
         for user_id, _xp, tier in await self.store.all_member_tiers():
@@ -12620,6 +12627,12 @@ async def playtest_cancel_text(bot: "ChaosXBot", interaction: discord.Interactio
     return "\n".join(lines), "; ".join(done + [f"failed {f}" for f in failed])[:900]
 
 
+def agent_tools_line(settings: Settings) -> str:
+    """Which HOI4 Agent Tools the renders really use, for `/admin health`: a pin, or the installed package's version."""
+    version, source = tool_faults.installed_version(settings.focus_mcp_command, settings.focus_mcp_args)
+    return f"Agent Tools: `{version}` ({source})." if version else f"Agent Tools: unknown ({source})."
+
+
 def fault_report_state_dir(settings: Settings) -> Path:
     return settings.fault_report_state_dir or (Path(settings.db_path).resolve().parent / "fault-reports")
 
@@ -14702,6 +14715,7 @@ def register_commands(bot: ChaosXBot) -> None:
         text = (
             "ChaosX online.\n"
             f"{self_update.build_line(bot.running_commit, self_update.running_commit())}\n"
+            f"{agent_tools_line(settings)}\n"
             f"Description: `{BOT_DESCRIPTION}`\n"
             f"Owner: `{settings.owner_id}`\n"
             f"Allowed guild: `{settings.allowed_guild_id or 'not locked'}`\n"

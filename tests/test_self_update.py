@@ -10,6 +10,12 @@ from typing import Sequence
 import pytest
 
 from chaosx_bot import self_update
+
+
+@pytest.fixture(autouse=True)
+def _uv_found(monkeypatch):
+    """uv exists unless a test says otherwise (CI has none on PATH)."""
+    monkeypatch.setattr(self_update, "find_uv", lambda: "/home/ubuntu/.local/bin/uv")
 from chaosx_bot.bot import admin_update_text
 
 OLD = "a" * 40
@@ -192,3 +198,47 @@ async def test_a_build_that_did_not_come_through_update_is_reported_once(tmp_pat
 def test_the_operator_agent_has_the_same_path_from_a_shell():
     source = Path(self_update.__file__).read_text(encoding="utf-8")
     assert 'choices=("plan", "apply", "rollback")' in source and "schedule_chaosx_restart" in source
+
+
+async def test_without_uv_a_lock_change_is_refused_before_anything_moves(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(self_update, "find_uv", lambda: "")
+    host = FakeHost(lock_changed=True)
+    text, _audit, restart = await admin_update_text(_bot(tmp_path), "update-apply", runner=host, root=ROOT)
+    assert restart is False and host.head == OLD and not host.ran("merge", "--ff-only")
+    assert "uv not found (not on PATH, not in ~/.local/bin), dependencies not synced" in text
+    host = FakeHost()  # no lock change: uv is not needed
+    _text, _audit, restart = await admin_update_text(_bot(tmp_path), "update-apply", runner=host, root=ROOT)
+    assert restart is True
+
+
+def test_find_uv_falls_back_to_local_bin(tmp_path: Path, monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(self_update.shutil, "which", lambda name: None)
+    monkeypatch.setattr(self_update.Path, "home", classmethod(lambda cls: tmp_path))
+    assert self_update.find_uv() == ""
+    (tmp_path / ".local" / "bin").mkdir(parents=True)
+    (tmp_path / ".local" / "bin" / "uv").write_bytes(b"")
+    assert self_update.find_uv() == str(tmp_path / ".local" / "bin" / "uv")
+
+
+async def test_role_colour_refusal_is_logged_once_and_the_owner_command_still_says_it():
+    import discord
+
+    from chaosx_bot.bot import ChaosXBot
+
+    calls = []
+
+    async def edit(**_kwargs):
+        calls.append(1)
+        raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Permissions")
+
+    role = SimpleNamespace(id=5, name="ChaosX bot", colour=SimpleNamespace(value=0), is_default=lambda: False, edit=edit)
+    guild = SimpleNamespace(me=SimpleNamespace(top_role=role))
+    bot = SimpleNamespace(settings=SimpleNamespace(chaosx_role_color=0xC0392B))
+    apply = ChaosXBot._apply_chaosx_role_color
+    first, second, forced = ({"created": [], "failed": []} for _ in range(3))
+    await apply(bot, guild, first)
+    await apply(bot, guild, second)
+    await apply(bot, guild, forced, force=True)
+    assert len(first["failed"]) == 1 and "Server Settings > Roles" in first["failed"][0]
+    assert second["failed"] == [] and len(calls) == 2 and len(forced["failed"]) == 1

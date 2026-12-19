@@ -225,9 +225,20 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
   its second line, and says when the checkout was moved without a restart. `action:update` says the same, and
   `update-apply` then restarts onto the checkout.
 - **One owner for pull and restart.** The server's operator agent does not `git pull` or restart the unit by hand.
-  When asked to deploy, it runs the same path from a shell: `python -m chaosx_bot.self_update plan|apply|rollback`,
+  When asked to deploy, it runs the same path from a shell, in the bot checkout:
+  `/home/ubuntu/.local/bin/uv run python -m chaosx_bot.self_update plan|apply|rollback`,
   with the same refusals, rollback record and safe restart. Every start compares the running commit with the last
   one this path deployed. A build that arrived another way is reported to the owner once by DM, and
   `update-rollback` can still undo it.
-- **Host needs.** The checkout's `origin` must fetch without a prompt, `gh` must be signed in (it already is, for
-  issues), and `uv` must be on the path or in `~/.local/bin`.
+- **Host needs.** The checkout's `origin` must fetch without a prompt, and `gh` must be signed in (it already is,
+  for issues). `uv` must be on PATH or in `~/.local/bin`; the service user's PATH has none, so the fallback is the
+  one in use. When the lock changed and no uv is found, the update refuses before anything moves:
+  "uv not found …, dependencies not synced".
+- **Logs.** The bot writes its output to `~/chaosx/bot.log`. `journalctl -u chaosx-discord-bot.service` has only
+  systemd's own lines.
+- **Agent Tools version.** `/admin health` shows which HOI4 Agent Tools the renders use: the pin in
+  `CHAOSX_FOCUS_MCP_ARGS`, or else the version in the `package.json` of a local install named by the command or
+  its arguments. Tool-fault records use the same version.
+- **Bot role colour.** When Discord refuses to recolour the bot's own role, the hourly pass logs it once and stops
+  asking. `/admin tiers action:roles` still reports it, with the fix: set the colour once in Server Settings > Roles,
+  or give the bot a role above it.
