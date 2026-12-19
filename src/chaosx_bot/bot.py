@@ -5695,8 +5695,9 @@ class ChaosXBot(discord.Client):
             if totals is not None and totals.enabled:
                 try:
                     result = await asyncio.to_thread(totals.flush)
-                    if result.get("days"):
-                        print(f"[usage] {result}", flush=True)
+                    line = usage_totals.send_log_line(result)
+                    if line:
+                        print(line, flush=True)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # never let the loop die

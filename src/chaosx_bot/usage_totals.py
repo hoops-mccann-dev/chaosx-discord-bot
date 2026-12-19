@@ -283,6 +283,14 @@ class UsageTotals:
         return result
 
 
+def send_log_line(result: dict[str, Any]) -> str:
+    """The one log line of a flush: how many records the shared store accepted and refused, nothing else.
+    Empty when nothing was sent or refused."""
+    sent = result.get("send") if isinstance(result.get("send"), dict) else {}
+    accepted, refused = int(sent.get("sent") or 0), int(sent.get("refused") or 0)
+    return f"[usage] accepted {accepted}, refused {refused}" if accepted or refused else ""
+
+
 PRIVACY_NOTE = (
     "ChaosX counts the questions it is asked in daily totals to help improve the HOI4 modding tools: per day, how many "
     "questions of each kind (for example focus trees or install help) it answered, could not answer, or refused, and "
