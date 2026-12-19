@@ -168,3 +168,17 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
   ("The event idea ... that you filed or voted for is done") and `_idea_issue_fixed` moves the idea to `shipped`,
   with its award and a line on the idea's post. Closed as not planned tells nobody and changes nothing; a declined
   idea stays declined. `CHAOSX_IDEA_ISSUES_ENABLED=false` turns it off.
+
+## Corrections become doc fixes, linked back (D-396; 2026-12-19)
+
+- **The gap.** A written correction ("that's wrong, X is actually Y") sat in `bot_feedback` until someone ran
+  `scripts/feedback_report.py`. Nothing reached the docs the bot answers from, and the member never heard back.
+- **Owner review.** `/admin jobs action:corrections` lists unreviewed corrections, each with the project whose docs
+  most likely hold the wrong answer (`feedback_loop.doc_project_for`). `action:correction-fix job:"<n> [project-key]
+  <the fix in your words>"` files one documentation issue in that project's repository (`correction_fixes`).
+  The issue holds the owner's words only, scrubbed; the member's message, name and id are never in it.
+  `action:correction-dismiss job:<n>` marks one reviewed without a fix. Both live under `/admin jobs`, which is at
+  Discord's 25-subcommand limit.
+- **Linked back.** The member is the issue's reporter (`discord_issues`, source `correction`). When it is closed as
+  completed, `routine_issue_followup` tells them once that the correction is in the docs. The tooling sync pulls
+  the fixed docs, so the next answer uses them. There is one doc issue per correction ever.
