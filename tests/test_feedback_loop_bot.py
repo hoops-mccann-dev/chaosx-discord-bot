@@ -201,7 +201,7 @@ def test_issue_followup_routine_dms_via_the_bot(tmp_path, monkeypatch):
     stub._dm_member = dm
     result = asyncio.run(bot_module.ChaosXBot._run_issue_followup(stub, ISSUE_FOLLOWUP, preview=False))
     assert result.action == "notified"
-    assert dms == [(7, 'Your report "Repair hangs" for HOI4 Agentic Setup was fixed: https://github.com/klimPaskov/HOI4-Mod-Setup/issues/3')]
+    assert dms == [(7, 'The problem you reported, "Repair hangs" for HOI4 Agentic Setup, was closed as fixed: https://github.com/klimPaskov/HOI4-Mod-Setup/issues/3. If it still happens with the newest version, say so in #help-center.')]
     asyncio.run(bot_module.ChaosXBot._run_issue_followup(stub, ISSUE_FOLLOWUP, preview=False))
     assert len(dms) == 1  # once
 

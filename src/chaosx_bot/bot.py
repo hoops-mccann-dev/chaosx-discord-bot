@@ -210,6 +210,7 @@ from .issue_duplicates import (
     candidate_review_context,
     clear_duplicate_candidate,
     find_similar_github_issues,
+    search_github_issues,
     parse_duplicate_decision,
 )
 from .playtest_synthesis import (
@@ -2122,6 +2123,19 @@ async def ai_review_issue_report(
     if line.upper().startswith("REJECTED"):
         return False, line, None
     return False, line or "AI review failed or returned an unclear result.", None
+
+
+async def comment_github_issue(repo: str, number: int, body: str) -> tuple[bool, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "gh", "issue", "comment", str(int(number)), "--repo", repo, "--body", body,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await proc.communicate()
+    out = stdout.decode("utf-8", errors="replace").strip()
+    if proc.returncode == 0:
+        return True, out
+    return False, (stderr.decode("utf-8", errors="replace").strip() or out)[:500]
 
 
 async def create_github_issue(repo: str, *, title: str, body: str) -> tuple[bool, str]:
@@ -9172,40 +9186,77 @@ async def maybe_file_auto_issue(bot: ChaosXBot, message: discord.Message, *, con
     project = projects.get(str(data.get("project")))
     repo = bot.settings.github_repo if project.key == projects.DEFAULT_KEY else project.repo
     kind = str(data.get("type") or "bug")
+    # Public text: the member-derived evidence is scrubbed with the shared privacy patterns, and anything the
+    # scrub cannot make safe (a token, an email) stops the filing instead of reaching a public issue.
+    data = auto_issues.scrub_evidence(data)
+    leftover = auto_issues.privacy_left(data)
+    if leftover:
+        print(f"[auto-issue] not filed: evidence still holds {', '.join(leftover)}", flush=True)
+        await bot.store.audit(actor_id=author_id, guild_id=getattr(message.guild, "id", None),
+            channel_id=getattr(message.channel, "id", None), command="auto issue refused",
+            summary=f"{project.key}: privacy ({', '.join(leftover)})")
+        return
     title = f"[{kind.title()}] {str(data.get('title') or '').strip()[:110]}"
+    # Duplicate search: GitHub's own search with the error codes and key words first (open and closed, any age),
+    # then the similarity scan of the newest issues. Either failing closes the path: no guess, no filing.
+    searched, targeted = await search_github_issues(
+        repo, auto_issues.search_queries(data), title=title, description=str(data.get("summary") or "")
+    )
     lookup_ok, candidates, _err = await find_similar_github_issues(
         repo, title=title, description=str(data.get("summary") or "")
     )
-    if not lookup_ok:
+    if not lookup_ok or not searched:
         print("[auto-issue] duplicate lookup failed; not filing", flush=True)
         return
-    likely = [c for c in candidates if c.score >= auto_issues.DUPLICATE_SKIP_SCORE]
+    likely = [c for c in [*targeted, *candidates] if c.score >= auto_issues.DUPLICATE_SKIP_SCORE]
     channel_name = str(getattr(message.channel, "name", "help-center"))
+    regression_of = None
     if likely:
         top = max(likely, key=lambda c: c.score)
-        print(f"[auto-issue] already tracked as {repo}#{top.number} ({top.score:.2f})", flush=True)
+        action = auto_issues.duplicate_action(top)
         await bot.store.audit(
             actor_id=author_id,
             guild_id=getattr(message.guild, "id", None),
             channel_id=getattr(message.channel, "id", None),
             command="auto issue duplicate",
-            summary=f"{project.key}: {title} -> {repo}#{top.number} ({top.score:.2f})",
+            summary=f"{project.key}: {title} -> {repo}#{top.number} ({top.score:.2f}, {action})",
         )
-        try:
-            await message.channel.send(
-                f"This looks like a known problem, already tracked for **{project.name}**: <{top.url}>",
-                allowed_mentions=safe_allowed_mentions(),
+        if action == "regression":
+            regression_of = top
+        else:
+            reply = (
+                f"This looks like a known problem, already tracked for **{project.name}**: <{top.url}>"
+                if action == "comment"
+                else f"This was reported before for **{project.name}** and closed without a change: <{top.url}>"
             )
-        except Exception:
-            pass
-        bot.auto_issue_limiter.note(author_id)
-        return
+            if action == "comment":
+                commented, _out = await comment_github_issue(
+                    repo, top.number, auto_issues.duplicate_comment(data, channel_name=channel_name)
+                )
+                followed = await asyncio.to_thread(
+                    feedback_loop.follow_issue, bot.settings.db_path, url_text=top.url, title=top.title,
+                    project_key=project.key, reporter_id=author_id, channel_id=getattr(message.channel, "id", None),
+                )
+                if commented:
+                    reply += " I added what you saw to it"
+                    reply += ", and I'll DM you when it is fixed." if followed else "."
+            try:
+                await message.channel.send(reply, allowed_mentions=safe_allowed_mentions())
+            except Exception:
+                pass
+            bot.auto_issue_limiter.note(author_id)
+            return
     body = auto_issues.issue_body(
         data,
         reporter=getattr(message.author, "display_name", None) or str(message.author),
         channel_name=channel_name,
         jump_url=getattr(message, "jump_url", "") or "",
     )
+    if regression_of is not None:
+        body = (
+            f"Possibly a regression of #{regression_of.number} ({regression_of.title}), which was closed as fixed: "
+            f"the same problem was reported again after it closed.\n\n" + body
+        )
     created, url = await create_github_issue(repo, title=title, body=body)
     if not created:
         print(f"[auto-issue] create failed: {url[:200]}", flush=True)

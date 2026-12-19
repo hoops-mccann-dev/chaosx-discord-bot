@@ -55,6 +55,7 @@ class SimilarGitHubIssue:
     url: str
     state: str
     score: float
+    state_reason: str = ""
 
 
 def rank_similar_issues(
@@ -105,6 +106,7 @@ def rank_similar_issues(
                 body=body,
                 url=url,
                 state=str(raw.get("state") or "UNKNOWN").upper(),
+                state_reason=str(raw.get("stateReason") or "").upper(),
                 score=score,
             )
         )
@@ -131,7 +133,7 @@ async def find_similar_github_issues(
             "--limit",
             "500",
             "--json",
-            "number,title,body,url,state",
+            "number,title,body,url,state,stateReason",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -209,3 +211,52 @@ def _jaccard(left: set[str], right: set[str]) -> float:
     if not left or not right:
         return 0.0
     return len(left & right) / len(left | right)
+
+
+async def search_github_issues(
+    repo: str,
+    queries: list[str],
+    *,
+    title: str,
+    description: str,
+    timeout_seconds: float = 25.0,
+) -> tuple[bool, list[SimilarGitHubIssue]]:
+    """GitHub's own search, over open and closed issues, for each query (error codes first). Reaches issues older
+    than the newest 500 that `find_similar_github_issues` scans. Ranked by the same similarity, plus a bonus for an
+    exact error-code hit."""
+    found: dict[int, dict[str, Any]] = {}
+    code_hits: set[int] = set()
+    for query in queries[:3]:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "gh", "issue", "list", "--repo", repo, "--state", "all", "--search", query, "--limit", "10",
+                "--json", "number,title,body,url,state,stateReason",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
+        except (OSError, TimeoutError):
+            return False, []
+        if proc.returncode != 0:
+            return False, []
+        try:
+            rows = json.loads(stdout.decode("utf-8", errors="replace") or "[]")
+        except json.JSONDecodeError:
+            return False, []
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and str(row.get("number", "")).isdigit():
+                found[int(row["number"])] = row
+                if query.startswith('"'):
+                    code_hits.add(int(row["number"]))
+    ranked = rank_similar_issues(list(found.values()), title=title, description=description, limit=10, minimum_score=0.0)
+    boosted = [
+        SimilarGitHubIssue(c.number, c.title, c.body, c.url, c.state, min(1.0, c.score + 0.4) if c.number in code_hits else c.score, c.state_reason)
+        for c in ranked
+    ]
+    ranked_numbers = {c.number for c in boosted}
+    for number in code_hits - ranked_numbers:
+        row = found[number]
+        boosted.append(SimilarGitHubIssue(
+            number, str(row.get("title") or ""), str(row.get("body") or ""), str(row.get("url") or ""),
+            str(row.get("state") or "UNKNOWN").upper(), 0.75, str(row.get("stateReason") or "").upper(),
+        ))
+    return True, sorted(boosted, key=lambda c: -c.score)
