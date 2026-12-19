@@ -24,6 +24,7 @@ from mcp.client.stdio import stdio_client
 from PIL import Image
 from pydantic import AnyUrl
 
+from . import tool_faults
 from .config import Settings
 from .visual_cache import VisualArtifactCache, mcp_launcher_fingerprint
 
@@ -721,7 +722,7 @@ class FocusTreeMcpClient:
         return mcp_workspace_id(self.settings)
 
     async def _render_one(self, session: ClientSession, workspace_id: str, record: FocusTreeRecord) -> bytes:
-        result = await session.call_tool(
+        result = await recorded_call(session, 
             FOCUS_RASTER_TOOL,
             {
                 "workspaceId": workspace_id,
@@ -759,7 +760,7 @@ class FocusTreeMcpClient:
         tags = record.asset_country_tags
         if not tags:
             return ()
-        result = await session.call_tool(
+        result = await recorded_call(session, 
             COUNTRY_ASSET_TOOL,
             {
                 "workspaceId": workspace_id,
@@ -909,8 +910,30 @@ async def read_resource_bytes(session: ClientSession, uri: str, *, max_bytes: in
     raise FocusTreeError("Too many MCP artifact chunks")
 
 
+class _NamedResult:
+    """A tool result that remembers which call produced it, so a failure can be recorded as a fault signature."""
+
+    def __init__(self, result: Any, call: str) -> None:
+        self.result = result
+        self.call = call
+
+    def model_dump(self, **kwargs: Any) -> Any:
+        return self.result.model_dump(**kwargs)
+
+
+async def recorded_call(session: ClientSession, name: str, arguments: dict[str, Any]) -> Any:
+    """``session.call_tool`` that records a raised failure as a tool-fault signature (never the arguments)."""
+    try:
+        result = await session.call_tool(name, arguments)
+    except Exception as exc:
+        tool_faults.record_exception(name, exc)
+        raise
+    return _NamedResult(result, name)
+
+
 def _structured_content(result: Any) -> dict[str, Any]:
     payload = result.model_dump(by_alias=True)
+    tool_faults.record_payload(getattr(result, "call", ""), payload)
     structured = payload.get("structuredContent")
     if payload.get("isError") or not isinstance(structured, dict) or structured.get("status") != "ok":
         raise FocusTreeError("MCP tool call failed")

@@ -90,3 +90,22 @@ These are behavioural contracts, not cosmetic preferences; each has tests.
   (`BOT_SPAM_BANTER_BOUNDARY`, `SKIP` when the material gives it nothing). Only #bot-spam is ever posted in; the
   mention renders the name without pinging; the last post getting no reply backs off for a day. State lives in
   `operational_state` under `bot_spam_banter`.
+
+## Tool faults reach upstream, through the owner (D-394, D-395, D-396; 2026-12-19)
+
+- **What is recorded.** Every HOI4 Agent Tools call goes through `focus_trees.recorded_call` and `_structured_content`.
+  A `blocked` or `error` result, or a raised failure, becomes a row in `tool_faults`: tool, version (from the pinned
+  launcher arguments), call name, status and error codes (only `UPPER_SNAKE` codes, at most six). Arguments, messages
+  and details are never read, because they come from or echo a member's command. Calls to the private `chaosx.*`
+  plugin are never recorded. Each row is classified `tool`, `caller` (config or a target that does not exist) or
+  `environment` (timeouts and memory on the small host).
+- **How it is reported.** Only through `/admin jobs action:faults` (owner gate of `run_owner_op`; `/admin` is at Discord's 25-subcommand limit). `action:fault-draft` runs the kit's
+  `.tools/report_fault.py` (found in a tooling root, or `CHAOSX_FAULT_REPORTER_PATH`): repository mapping, duplicate
+  search, privacy filter and flood cap all come from the kit. The draft is written only from the signature with
+  invented example values; before the kit runs, the bot refuses Discord-id-shaped numbers and mentions, and runs the
+  kit's filter against the mod checkout so the mod's own tags, namespaces and name are refused too. `action:fault-file`
+  files it with the owner's confirmation as the yes.
+- **Why never automatic.** D-395 makes automatic filing the default for a modder's own agent. Here the calls are
+  triggered by community members, and `gh` on the host is the maintainer's account, so the bot's boundary (nothing a
+  member does makes the bot post anything) sits on top: the reporter workspace always has
+  `report_tool_faults_automatically: false`.

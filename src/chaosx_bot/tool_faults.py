@@ -1,0 +1,342 @@
+"""Tool-fault signatures: what failed in HOI4 Agent Tools, kept so the owner can report it upstream (D-394, D-396).
+
+When an Agent Tools call returns ``blocked`` or ``error`` (or the MCP layer raises), the bot keeps a *fault signature*:
+the tool, its version, the call name, the status and the error codes. Nothing else. The call's arguments come from a
+member's command (an event name, a query), so they are never read here, and neither is the tool's message text, which
+may echo them back. Codes are kept only when they have the shape of an error code (``UPPER_SNAKE``).
+
+Reporting is owner-only and never automatic. ``/admin jobs action:faults`` lists the signatures; ``action:fault-draft`` builds an issue
+draft through the kit's own fault reporter (``.tools/report_fault.py`` of Agentic HOI4 Modding: repository mapping,
+duplicate search, privacy filter, flood cap), and ``action:fault-file`` files it with the owner's confirmation as the "user's
+yes". The draft is written only from the signature with invented example values, and a second privacy check here
+refuses anything that looks like a Discord id, a mention, an absolute path or the mod's own content before the kit
+reporter even runs.
+
+Why the bot queues instead of filing by itself, although D-395 makes automatic filing the default for a modder's own
+agent: the calls here are triggered by community members, who could provoke faults on purpose, and ``gh`` on the bot's
+host is signed in as the maintainer, so every issue would be public text under his name. The bot's safety boundary
+(nothing a member does makes the bot post anything) therefore sits on top of the shared setting: the bot writes
+``report_tool_faults_automatically: false`` into its reporter workspace, and filing needs the owner's action.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import re
+import shlex
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Callable, Iterable, Sequence
+
+from .db import connect as _db_connect
+
+TOOL_NAME = "hoi4-agent-tools"
+PUBLIC_CALL = re.compile(r"^hoi4\.[a-z][a-z0-9_]{1,63}$")
+CODE = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
+EXCEPTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+MAX_CODES = 6
+
+# Codes that say the caller (the bot's config or the member's target) was wrong, not the tool.
+CALLER_CODES = re.compile(r"^(?:CONFIG_|WORKSPACE_|INVALID_|INPUT_)|_(?:NOT_FOUND|INVALID|UNKNOWN|MISSING|AMBIGUOUS)$")
+# Exceptions that say the host was slow or short of memory, not that the tool is wrong.
+ENVIRONMENT_EXCEPTIONS = {"TimeoutError", "CancelledError", "MemoryError", "BrokenPipeError", "FileNotFoundError"}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tool_faults (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    signature TEXT NOT NULL UNIQUE,
+    tool TEXT NOT NULL,
+    version TEXT NOT NULL,
+    call TEXT NOT NULL,
+    status TEXT NOT NULL,
+    codes TEXT NOT NULL,
+    classification TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 1,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'new',
+    url TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@dataclass(frozen=True)
+class FaultSignature:
+    tool: str
+    version: str
+    call: str
+    status: str
+    codes: tuple[str, ...]
+
+    @property
+    def key(self) -> str:
+        return "|".join([self.tool, self.version, self.call, self.status, *self.codes])
+
+    @property
+    def classification(self) -> str:
+        if any(code.startswith("EXCEPTION_") and code[len("EXCEPTION_"):] in ENVIRONMENT_EXCEPTIONS for code in self.codes):
+            return "environment"
+        if any(CALLER_CODES.search(code) for code in self.codes if not code.startswith("EXCEPTION_")):
+            return "caller"
+        return "tool"
+
+
+def version_from_args(args: str) -> str:
+    """The pinned Agent Tools version from the launcher arguments (``-y hoi4-agent-tools@4.12.0``), else ``unpinned``."""
+    with contextlib.suppress(ValueError):
+        for part in shlex.split(args or ""):
+            found = re.fullmatch(r"hoi4-agent-tools@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)", part)
+            if found:
+                return found.group(1)
+    return "unpinned"
+
+
+def _clean_codes(values: Iterable[Any]) -> tuple[str, ...]:
+    codes: list[str] = []
+    for value in values:
+        if isinstance(value, str) and CODE.fullmatch(value) and len(value) <= 64 and value not in codes:
+            codes.append(value)
+    return tuple(sorted(codes)[:MAX_CODES])
+
+
+def signature_from_payload(call: str, payload: dict[str, Any], *, version: str) -> FaultSignature | None:
+    """A signature from a tool result's ``model_dump``, or None when it is ok or not a public Agent Tools call.
+
+    Reads only ``isError``, ``structuredContent.status``, ``.code`` and ``.blockers[].code``: never arguments,
+    messages or details, which can echo the member's input.
+    """
+    if not PUBLIC_CALL.fullmatch(call or ""):
+        return None
+    structured = payload.get("structuredContent")
+    structured = structured if isinstance(structured, dict) else {}
+    status = structured.get("status")
+    if status == "ok" and not payload.get("isError"):
+        return None
+    status = status if status in {"blocked", "error"} else ("error" if payload.get("isError") else "malformed")
+    blockers = structured.get("blockers") if isinstance(structured.get("blockers"), list) else []
+    codes = _clean_codes([structured.get("code"), *(b.get("code") for b in blockers if isinstance(b, dict))])
+    return FaultSignature(TOOL_NAME, version, call, status, codes)
+
+
+def signature_from_exception(call: str, exc: BaseException, *, version: str) -> FaultSignature | None:
+    if not PUBLIC_CALL.fullmatch(call or ""):
+        return None
+    name = type(exc).__name__
+    name = name if EXCEPTION_NAME.fullmatch(name) else "Exception"
+    return FaultSignature(TOOL_NAME, version, call, "exception", (f"EXCEPTION_{name}",))
+
+
+class FaultStore:
+    """The ``tool_faults`` table: one row per signature, with a count and the owner's state for it."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        with contextlib.closing(_db_connect(self.db_path)) as conn:
+            conn.executescript(SCHEMA)
+            conn.commit()
+
+    def record(self, signature: FaultSignature) -> None:
+        now = _now()
+        with contextlib.closing(_db_connect(self.db_path)) as conn:
+            conn.execute(
+                """
+                INSERT INTO tool_faults (signature, tool, version, call, status, codes, classification, first_seen, last_seen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(signature) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen
+                """,
+                (
+                    signature.key, signature.tool, signature.version, signature.call, signature.status,
+                    json.dumps(list(signature.codes)), signature.classification, now, now,
+                ),
+            )
+            conn.commit()
+
+    def rows(self, *, include_closed: bool = False) -> list[dict[str, Any]]:
+        with contextlib.closing(_db_connect(self.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            where = "" if include_closed else "WHERE state IN ('new', 'drafted')"
+            found = conn.execute(f"SELECT * FROM tool_faults {where} ORDER BY last_seen DESC LIMIT 50").fetchall()
+        return [dict(row) for row in found]
+
+    def get(self, fault_id: int) -> dict[str, Any] | None:
+        with contextlib.closing(_db_connect(self.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM tool_faults WHERE id = ?", (fault_id,)).fetchone()
+        return dict(row) if row else None
+
+    def set_state(self, fault_id: int, state: str, url: str = "") -> None:
+        with contextlib.closing(_db_connect(self.db_path)) as conn:
+            conn.execute("UPDATE tool_faults SET state = ?, url = COALESCE(NULLIF(?, ''), url) WHERE id = ?", (state, url, fault_id))
+            conn.commit()
+
+
+class FaultRecorder:
+    """What the MCP call sites talk to. Recording never raises into a member's command."""
+
+    def __init__(self, store: FaultStore, *, version: str) -> None:
+        self.store = store
+        self.version = version
+
+    def payload(self, call: str, payload: dict[str, Any]) -> None:
+        with contextlib.suppress(Exception):
+            signature = signature_from_payload(call, payload, version=self.version)
+            if signature:
+                self.store.record(signature)
+
+    def exception(self, call: str, exc: BaseException) -> None:
+        with contextlib.suppress(Exception):
+            signature = signature_from_exception(call, exc, version=self.version)
+            if signature:
+                self.store.record(signature)
+
+
+_recorder: FaultRecorder | None = None
+
+
+def install(recorder: FaultRecorder | None) -> None:
+    global _recorder
+    _recorder = recorder
+
+
+def record_payload(call: str, payload: dict[str, Any]) -> None:
+    if _recorder is not None and call:
+        _recorder.payload(call, payload)
+
+
+def record_exception(call: str, exc: BaseException) -> None:
+    if _recorder is not None and call:
+        _recorder.exception(call, exc)
+
+
+# --- drafting through the kit's reporter -------------------------------------------------------------------------
+
+REPORTER_RELATIVE = Path(".tools") / "report_fault.py"
+DISCORD_ID = re.compile(r"(?<!\d)\d{17,20}(?!\d)")
+MENTION = re.compile(r"<[@#][!&]?\d+>|@\w")
+OWNER_YES = "The ChaosX operator confirmed this report in the owner-only /admin jobs command."
+
+
+def find_reporter(explicit: str, extra_roots: str) -> Path | None:
+    """The kit's ``report_fault.py``: the configured path, else the first tooling root that carries it."""
+    if explicit:
+        path = Path(explicit)
+        return path if path.is_file() else None
+    for entry in (extra_roots or "").split(":"):
+        _, _, raw = entry.partition("=")
+        if raw.strip():
+            candidate = Path(raw.strip()) / REPORTER_RELATIVE
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def load_reporter(path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location("chaosx_kit_report_fault", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path.name}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def report_texts(fault: dict[str, Any]) -> tuple[str, str, str]:
+    """asked, happened and repro for the kit reporter, made only from the signature's fields and invented values."""
+    codes = json.loads(fault.get("codes") or "[]")
+    code_text = ", ".join(f"`{code}`" for code in codes) or "no error code"
+    asked = (
+        f"A read-only MCP client (a Discord bot that renders previews) called `{fault['call']}` over stdio with a "
+        "configured workspace and an existing target. The names below are invented examples, not the real call."
+    )
+    happened = (
+        f"The tool answered with status `{fault['status']}` and {code_text}. The same signature was seen "
+        f"{int(fault.get('count') or 1)} time(s) between {str(fault.get('first_seen', ''))[:10]} and "
+        f"{str(fault.get('last_seen', ''))[:10]}."
+    )
+    repro = "\n".join([
+        f"tool: {fault['call']}",
+        'arguments: {"workspaceId": "example_mod", "target": "example.1"}',
+        f"result: status={fault['status']} codes={','.join(codes) or '-'}",
+    ])
+    return asked, happened, repro
+
+
+def bot_privacy_problems(text: str) -> list[str]:
+    problems = []
+    if DISCORD_ID.search(text):
+        problems.append("a Discord-id-shaped number")
+    if MENTION.search(text):
+        problems.append("a mention")
+    return problems
+
+
+Runner = Callable[[Sequence[str]], tuple[int, str]]
+
+
+def run_reporter(
+    fault: dict[str, Any],
+    *,
+    reporter: Path,
+    mod_root: Path | None,
+    state_dir: Path,
+    file: bool,
+    run: Runner | None = None,
+    gh_present: bool | None = None,
+) -> tuple[int, str, str]:
+    """Run the kit reporter on one fault. Returns (exit code, its output, the filed URL or '')."""
+    asked, happened, repro = report_texts(fault)
+    text = "\n".join([fault["call"], fault["version"], asked, happened, repro])
+    module = load_reporter(reporter)
+    problems = bot_privacy_problems(text)
+    if mod_root is not None and hasattr(module, "privacy_problems"):
+        # The kit's filter with the mod checkout as root: its tags, namespaces and name are refused too.
+        problems += list(module.privacy_problems(text, mod_root))
+    if problems:
+        return 1, "REFUSED before the kit reporter ran: " + "; ".join(problems), ""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    settings = state_dir / ".hoi4-agent" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    # The bot's boundary on top of D-395: never automatic, the owner's action is the yes.
+    settings.write_text(json.dumps({"report_tool_faults_automatically": False}), encoding="utf-8")
+    repro_file = state_dir / f"repro-{int(fault['id'])}.txt"
+    repro_file.write_text(repro, encoding="utf-8")
+    argv = ["--tool", fault["call"], "--version", fault["version"], "--asked", asked, "--happened", happened,
+        "--repro", str(repro_file), "--repo", "klimPaskov/hoi4-agent-tools"]
+    if file:
+        argv += ["--file", "--user-said", OWNER_YES]
+    if gh_present is not None:
+        module.gh_available = lambda: gh_present
+    buffer = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buffer):
+            status = module.main(argv, root=state_dir, run=run) if run else module.main(argv, root=state_dir)
+    finally:
+        repro_file.unlink(missing_ok=True)
+    output = buffer.getvalue()
+    url = ""
+    filed = re.search(r"FILED .*?: (https://github\.com/\S+)", output)
+    if filed:
+        url = filed.group(1)
+    return int(status or 0), output, url
+
+
+def format_list(rows: list[dict[str, Any]]) -> str:
+    if not rows:
+        return "No open tool faults recorded."
+    lines = ["Tool faults (signature only, no member input). `/admin jobs action:fault-draft job:<n>` drafts, `action:fault-file` files."]
+    for row in rows:
+        codes = ", ".join(json.loads(row["codes"] or "[]")) or "-"
+        lines.append(
+            f"`#{row['id']}` {row['classification']} · `{row['call']}` {row['version']} · {row['status']} {codes}"
+            f" · ×{row['count']} · last {row['last_seen'][:16]} · {row['state']}"
+        )
+    return "\n".join(lines)

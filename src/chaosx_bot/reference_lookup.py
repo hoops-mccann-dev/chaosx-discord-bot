@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from .config import Settings
-from .focus_trees import SharedMcpSession, _structured_content, mcp_session
+from .focus_trees import SharedMcpSession, _structured_content, mcp_session, recorded_call
 from .visual_cache import mcp_launcher_fingerprint
 
 # Public documentation only: the installed game's own docs and the offline Paradox wiki snapshot.
@@ -78,7 +78,7 @@ class ReferenceMcpClient:
         try:
             async with mcp_session(self.settings, self.session_pool, exclusive=False) as (session, workspace_id):
                 payload = _structured_content(
-                    await session.call_tool(
+                    await recorded_call(session, 
                         "hoi4.reference_search",
                         {
                             "workspaceId": workspace_id,
@@ -107,7 +107,7 @@ class ReferenceMcpClient:
         try:
             async with mcp_session(self.settings, self.session_pool, exclusive=False) as (session, workspace_id):
                 payload = _structured_content(
-                    await session.call_tool(
+                    await recorded_call(session, 
                         "hoi4.reference_read",
                         {
                             "workspaceId": workspace_id,
