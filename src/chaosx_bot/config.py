@@ -250,6 +250,8 @@ class Settings(BaseSettings):
     tool_faults_enabled: bool = Field(default=True, description="Record HOI4 Agent Tools fault signatures (tool, version, call, codes; never arguments) for the owner-only /admin jobs action:faults")
     fault_reporter_path: str = Field(default="", description="The kit's .tools/report_fault.py; empty finds it in CHAOSX_EXTRA_KNOWLEDGE_ROOTS")
     fault_report_state_dir: Path | None = Field(default=None, description="Reporter workspace (settings, ledger); defaults to fault-reports beside the database")
+    share_usage_data: bool = Field(default=True, description="Send daily question totals (per category and outcome, no member text, names or ids) to the improvement loop (D-397)")
+    usage_data_home: Path | None = Field(default=None, description="Folder of the improvement loop's settings.json and outbox; defaults to hoi4-agent beside the database")
     github_repo: str = Field(default="klimPaskov/Chaos-Redux", description="GitHub repo for public /issue creation")
     obsidian_vault_path: Path = Field(default=Path("/mnt/c/Users/klimp/Documents/Chaos Redux Vault"), description="Chaos Redux Obsidian/LLM wiki vault path")
     qoder_repowiki_path: Path | None = Field(default=None, description="Qoder repo-knowledge store root (e.g. .../knowledges/chaos_redux/master__en-US) indexed as an extra knowledge root")

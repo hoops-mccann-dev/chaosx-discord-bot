@@ -376,7 +376,7 @@ from . import answer_panel
 from . import banter_budget
 from . import engagement
 from . import bot_spam_banter, chat_gate, knowledge_gaps, member_memory, moderation_cases, moderation_guard, output_guard
-from . import tool_faults, tooling_sync
+from . import tool_faults, tooling_sync, usage_totals
 from . import server_map, sticky, tool_releases
 from . import server_live
 from . import owner_ops
@@ -2376,6 +2376,17 @@ class ChaosXBot(discord.Client):
                 )
             except Exception as exc:  # noqa: BLE001 - fault recording is optional and must not stop the bot
                 print(f"ChaosX tool-fault recording off: {type(exc).__name__}", flush=True)
+        self.usage_totals: usage_totals.UsageTotals | None = None
+        try:
+            self.usage_totals = usage_totals.UsageTotals(
+                settings.db_path,
+                home=settings.usage_data_home or (Path(settings.db_path).resolve().parent / "hoi4-agent"),
+                enabled=settings.share_usage_data,
+                client_version=_bot_version(),
+                model=settings.ask_model,
+            )
+        except Exception as exc:  # noqa: BLE001 - usage totals are optional and must not stop the bot
+            print(f"ChaosX usage totals off: {type(exc).__name__}", flush=True)
         self.focus_tree_catalog = FocusTreeCatalog(visual_repo)
         self.focus_tree_mcp = FocusTreeMcpClient(settings, self.mcp_session)
         self.event_chain_catalog = EventChainCatalog(visual_repo)
@@ -3519,6 +3530,8 @@ class ChaosXBot(discord.Client):
             self.tool_releases.refresh_in_background()
         if getattr(self, "_tooling_sync_task", None) is None or self._tooling_sync_task.done():
             self._tooling_sync_task = asyncio.create_task(self._tooling_sync_worker(45), name="chaosx-tooling-sync")
+        if getattr(self, "_usage_totals_task", None) is None or self._usage_totals_task.done():
+            self._usage_totals_task = asyncio.create_task(self._usage_totals_worker(120), name="chaosx-usage-totals")
         if getattr(self, "_bot_spam_banter_task", None) is None or self._bot_spam_banter_task.done():
             self._bot_spam_banter_task = asyncio.create_task(
                 self._bot_spam_banter_worker(90), name="chaosx-bot-spam-banter"
@@ -5595,6 +5608,22 @@ class ChaosXBot(discord.Client):
                 except Exception as exc:  # never let a sync failure stop the loop
                     print(f"[tooling] sync failed: {type(exc).__name__}: {exc}", flush=True)
             await asyncio.sleep(max(300, int(settings.tooling_sync_interval_minutes) * 60))
+
+    async def _usage_totals_worker(self, delay_seconds: int) -> None:
+        """Every six hours: turn finished days of question counts into shared records and send the outbox."""
+        await asyncio.sleep(max(30, delay_seconds))
+        while True:
+            totals = getattr(self, "usage_totals", None)
+            if totals is not None and totals.enabled:
+                try:
+                    result = await asyncio.to_thread(totals.flush)
+                    if result.get("days"):
+                        print(f"[usage] {result}", flush=True)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # never let the loop die
+                    print(f"[usage] flush failed: {type(exc).__name__}", flush=True)
+            await asyncio.sleep(6 * 3600)
 
     async def _bot_spam_banter_worker(self, delay_seconds: int) -> None:
         """Occasionally start a light conversation in #bot-spam with a recently active member.
@@ -10487,6 +10516,23 @@ async def run_voice_ask_stream(
         )
 
 
+def _bot_version() -> str:
+    try:
+        from importlib.metadata import version
+
+        return version("chaosx-discord-bot")
+    except Exception:  # noqa: BLE001 - not installed as a package
+        return "0.0.0"
+
+
+def count_member_question(bot: "ChaosXBot", member_id: int, question: str, **kwargs: Any) -> None:
+    """Count a member's public question in the daily totals (usage_totals). Never the owner's, never raises."""
+    totals = getattr(bot, "usage_totals", None)
+    if totals is None or int(member_id) == int(getattr(bot.settings, "owner_id", 0) or 0):
+        return
+    totals.note_question(member_id, question, **kwargs)
+
+
 async def run_public_ask_message(
     bot: ChaosXBot,
     message: discord.Message,
@@ -10516,6 +10562,7 @@ async def run_public_ask_message(
     if rejection:
         await message.reply(rejection, mention_author=False, allowed_mentions=safe_allowed_mentions())
         await bot.store.audit(actor_id=message.author.id, guild_id=guild_id, channel_id=channel_id, command=command_name, summary="public ask rejected")
+        count_member_question(bot, message.author.id, request, refused=True, tool="chaosx.help_center" if help_center_mode else "chaosx.ask")
         return
     max_chars = bot.settings.public_prompt_max_chars
     if len(request) > max_chars:
@@ -10718,6 +10765,10 @@ async def run_public_ask_message(
         output_excerpt=output,
     )
     await bot.store.audit(actor_id=message.author.id, guild_id=guild_id, channel_id=channel_id, command=command_name, summary=request)
+    count_member_question(
+        bot, message.author.id, request, answer=memory_output, ok=result.ok, timed_out=result.timed_out,
+        tool="chaosx.help_center" if help_center_mode else "chaosx.ask",
+    )
     first_sent: discord.Message | None = None
     dm_requested = _member_answers_private(bot, message.author.id)
     private_set = False
@@ -11735,6 +11786,7 @@ async def run_hermes_command(
             if rejection:
                 await interaction.response.send_message(rejection, ephemeral=not public, allowed_mentions=safe_allowed_mentions())
                 await bot.store.audit(actor_id=interaction.user.id, guild_id=interaction.guild_id, channel_id=interaction.channel_id, command=command_name, summary="public ask rejected")
+                count_member_question(bot, interaction.user.id, request, refused=True)
                 return
         max_chars = max_chars_override or bot.settings.public_prompt_max_chars
         if len(request) > max_chars:
@@ -12118,6 +12170,8 @@ async def run_hermes_command(
             )
         memory_output = ""
     status = "ok" if result.ok else "failed"
+    if not owner_only and rate_bucket == "ask":
+        count_member_question(bot, interaction.user.id, request, answer=memory_output, ok=result.ok, timed_out=result.timed_out)
     await bot.store.record_hermes_run(
         actor_id=interaction.user.id,
         guild_id=interaction.guild_id,
@@ -13471,6 +13525,27 @@ def register_commands(bot: ChaosXBot) -> None:
         if answer is not None and visibility != "private" and not _member_answers_private(bot, interaction.user.id):
             _result, output = answer
             bot.answer_cache.put(question, output, commit=bot.knowledge.commit_sha())
+
+    @bot.tree.command(name="usage-data", description="What ChaosX counts to improve the modding tools, and how to opt out.")
+    @app_commands.describe(action="status (default), opt-out or opt-in")
+    async def usage_data(interaction: discord.Interaction, action: str = "status") -> None:
+        totals = getattr(bot, "usage_totals", None)
+        verb = (action or "status").strip().lower()
+        if totals is None or not totals.enabled:
+            text = "ChaosX is not counting questions on this server right now, so there is nothing to opt out of."
+        elif verb in {"opt-out", "optout", "off"}:
+            removed = await asyncio.to_thread(totals.opt_out, interaction.user.id)
+            text = (
+                f"Done: {removed} of your questions were taken out of the totals not yet sent, and your questions "
+                "stay out from now on. `/usage-data action:opt-in` undoes this."
+            )
+        elif verb in {"opt-in", "optin", "on"}:
+            await asyncio.to_thread(totals.opt_in, interaction.user.id)
+            text = "Your questions count in the daily totals again."
+        else:
+            state = "out of" if await asyncio.to_thread(totals.opted_out, interaction.user.id) else "in"
+            text = f"{usage_totals.PRIVACY_NOTE}\n\nYour questions are currently {state} the totals."
+        await interaction.response.send_message(text, ephemeral=True, allowed_mentions=safe_allowed_mentions())
 
     @bot.tree.command(name="memory", description="See what ChaosX remembers about you, or forget it.")
     async def chaosx_memory(interaction: discord.Interaction) -> None:

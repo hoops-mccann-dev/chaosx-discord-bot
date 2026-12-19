@@ -171,6 +171,7 @@ PUBLIC_COMMANDS: tuple[str, ...] = (
     "help",
     "ask",
     "memory",
+    "usage-data",
     "modding",
     "event",
     "preview",
@@ -241,6 +242,7 @@ def render_info_help() -> str:
 
 ### You
 - `/memory` — see what ChaosX remembers about you, or wipe it. ⚙️ under any answer opens your settings.
+- `/usage-data` — what ChaosX counts (anonymous daily question totals) to improve the modding tools, and how to opt out.
 
 `/help` always shows the full, current list."""
 
@@ -285,7 +287,8 @@ Use ChaosX for Chaos Redux event info, scenario info, issue reports, testing not
 - `/playtest summary` — show recent recorded playtest observations.
 
 ### You
-- `/memory` — see what ChaosX remembers about you, or wipe it. ⚙️ under any answer opens your settings.{links}
+- `/memory` — see what ChaosX remembers about you, or wipe it. ⚙️ under any answer opens your settings.
+- `/usage-data` — what ChaosX counts (anonymous daily question totals) to improve the modding tools, and how to opt out.{links}
 
 Tip: use `/ask` when you need a flexible explanation; use exact lookup commands for events, scenarios, clusters, status, and testing."""
 

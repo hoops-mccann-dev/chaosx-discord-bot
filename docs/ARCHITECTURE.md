@@ -109,3 +109,19 @@ These are behavioural contracts, not cosmetic preferences; each has tests.
   triggered by community members, and `gh` on the host is the maintainer's account, so the bot's boundary (nothing a
   member does makes the bot post anything) sits on top: the reporter workspace always has
   `report_tool_faults_automatically: false`.
+## Daily usage totals for the improvement loop (D-396, D-397; 2026-12-19)
+
+- **Contract.** `hoi4-factory/docs/02-architecture/improvement-loop-contract.md`, section 2 (the ChaosX paragraph) and
+  the ChaosX row of section 5. The shared library is vendored as `src/chaosx_bot/vendor/usage_record.py` (do not edit
+  it here; copy a new version from `hoi4-factory/improvement/lib/`).
+- **What is counted.** Every public member question (`/ask`, mention and reply asks, #help-center), never the owner's:
+  the day, a category from the contract's fixed taxonomy (`usage_totals.CATEGORY_PATTERNS`), the outcome (`worked`,
+  `failed` for a timeout, an error or a "not sure" answer, `refused` for a rejected ask), `missing_capability` for a
+  failed "is there a tool that ..." question, the bot's own fault (`chaosx.ask`/`chaosx.help_center`, `timeout` or
+  `failed`), and a salted hash of the member id. The question text is read to classify it and is not stored.
+- **What is sent.** Every six hours `_usage_totals_worker` turns each finished day into one `usage-record/1` per
+  category and outcome (`counts.turns` = questions), emits them to the outbox and sends it. One `install_id` per bot
+  instance. No `note`, no other tool's faults.
+- **Switches.** `CHAOSX_SHARE_USAGE_DATA` (default on, D-397) is written as the library's `share_usage_data`; off
+  stops counting, deletes the unsent counts and empties the outbox. `/usage-data` shows the privacy note; `action:opt-out`
+  removes the member's unsent questions and keeps future ones out, `action:opt-in` undoes it.
