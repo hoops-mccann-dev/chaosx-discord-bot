@@ -196,3 +196,22 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
   - `collect_gaps` stays for the owner's offline `scripts/feedback_report.py`.
 - The routine is gone from the schedule. Its registry row stays, off and marked RETIRED, so `/admin automation`
   still explains it.
+
+## Deploying from Discord (2026-12-19)
+
+- **Why.** The maintainer could not reach the server from his PC, so a deploy must not need a server login.
+- **The commands.** All are under `/admin jobs` (owner gate of `run_owner_op`; `/admin` is at 25 subcommands).
+  - `action:update` shows the commits between the running build and `origin/main`, the CI status of the target
+    commit (`gh api .../check-runs`), and whether the dependencies or the vault plugin change.
+  - `action:update-apply` refuses unless CI is green, the checkout is clean and main fast-forwards. It then:
+    fast-forwards the bot; fast-forwards the vault only when `hoi4-agent-tools-plugin/chaosx-plugin.mjs` changed
+    (refusing a dirty vault); runs `uv sync --frozen` only when `uv.lock` or `pyproject.toml` changed, moving back
+    if that fails; writes the previous commit to `self-update.json` beside the database; and restarts through
+    `schedule_chaosx_restart`.
+  - After the restart, the bot DMs the owner the commit it runs and whether the command sync passed. A failed
+    command sync no longer stops the bot: it keeps the commands Discord already has and reports the failure.
+  - `action:update-rollback` goes back to the recorded previous commit (`git reset --keep`, which refuses rather
+    than lose local changes) and restarts the same way.
+- **Code.** `self_update.py`; the host commands go through an injected runner, so the tests use a fake git, gh and uv.
+- **Host needs.** The checkout's `origin` must fetch without a prompt, `gh` must be signed in (it already is, for
+  issues), and `uv` must be on the path or in `~/.local/bin`.

@@ -256,6 +256,7 @@ class Settings(BaseSettings):
     share_usage_data: bool = Field(default=True, description="Send daily question totals (per category and outcome, no member text, names or ids) to the improvement loop (D-397)")
     usage_data_home: Path | None = Field(default=None, description="Folder of the improvement loop's settings.json and outbox; defaults to hoi4-agent beside the database")
     github_repo: str = Field(default="klimPaskov/Chaos-Redux", description="GitHub repo for public /issue creation")
+    self_update_repo: str = Field(default="klimPaskov/chaosx-discord-bot", description="GitHub repo whose main /admin jobs action:update fast-forwards to (its CI must be green)")
     idea_issues_enabled: bool = Field(default=True, description="When the owner moves a community idea to Planned, file one issue in github_repo that its author and voters follow; closed as completed moves the idea to In the mod")
     obsidian_vault_path: Path = Field(default=Path("/mnt/c/Users/klimp/Documents/Chaos Redux Vault"), description="Chaos Redux Obsidian/LLM wiki vault path")
     qoder_repowiki_path: Path | None = Field(default=None, description="Qoder repo-knowledge store root (e.g. .../knowledges/chaos_redux/master__en-US) indexed as an extra knowledge root")
