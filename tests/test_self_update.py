@@ -122,10 +122,11 @@ async def test_apply_fast_forwards_records_previous_and_asks_for_restart(tmp_pat
 async def test_dependencies_sync_only_when_the_lock_changed_and_failure_moves_back(tmp_path: Path):
     host = FakeHost(lock_changed=True)
     _text, _audit, restart = await admin_update_text(_bot(tmp_path), "update-apply", runner=host, root=ROOT)
-    assert restart is True and host.ran("sync", "--frozen")
+    # --inexact: an exact sync would remove the host's runtime extras (voice, video, tests) that the lock does not list
+    assert restart is True and host.ran("sync", "--frozen", "--inexact")
     host = FakeHost(lock_changed=True, uv_rc=1)
     text, _audit, restart = await admin_update_text(_bot(tmp_path), "update-apply", runner=host, root=ROOT)
-    assert restart is False and host.head == OLD and "uv sync --frozen` failed" in text
+    assert restart is False and host.head == OLD and "uv sync --frozen --inexact` failed" in text
 
 
 async def test_vault_plugin_moves_only_when_it_changed_and_the_vault_is_clean(tmp_path: Path):
