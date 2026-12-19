@@ -113,3 +113,16 @@ def test_categories_come_from_the_fixed_taxonomy():
         assert category in usage_record.TASK_CATEGORIES
     for name, _pattern in usage_totals.CATEGORY_PATTERNS:
         assert name in usage_record.TASK_CATEGORIES
+
+
+def test_a_thumbs_down_turns_that_members_answer_into_a_failure(tmp_path: Path):
+    totals = _totals(tmp_path)
+    question = "how do I add a focus tree with positions?"
+    totals.note_question(MEMBER_ID, question, answer="Use the focus render tool.")
+    totals.note_question(OTHER_ID, question, answer="Use the focus render tool.")
+    assert totals.note_dislike(MEMBER_ID, question) is True
+    assert totals.note_dislike(MEMBER_ID, question) is False  # one answer, one failure
+    outcomes = {r["outcome"]: r["counts"]["turns"] for r in totals.records_for(usage_totals._today())}
+    assert outcomes == {"worked": 1, "failed": 1}
+    totals.opt_out(OTHER_ID)
+    assert totals.note_dislike(OTHER_ID, question) is False

@@ -100,19 +100,6 @@ TOOL_RELEASES = RoutinePostSpec(
     channel_setting="routine_release_channel_id",
 )
 
-FEEDBACK_GAPS = RoutinePostSpec(
-    name="routine_feedback_gaps",
-    label="Weekly help center gaps",
-    description=(
-        "Weekly note in #moderator-only: 👎 answers, repeated or unanswered help-center questions, written "
-        "corrections to ChaosX, and which README likely lacks the answer. Silent when the week brought nothing new."
-    ),
-    kind="weekly",
-    weekday=6,  # Sunday
-    hour_utc=17,
-    channel_setting="moderator_channel_id",
-)
-
 ISSUE_FOLLOWUP = RoutinePostSpec(
     name="routine_issue_followup",
     label="Issue follow-up DMs",
@@ -131,7 +118,6 @@ ROUTINE_POSTS: tuple[RoutinePostSpec, ...] = (
     RELEASE_POSTS,
     TOOL_RELEASES,
     SERVER_INTEL,
-    FEEDBACK_GAPS,
     ISSUE_FOLLOWUP,
 )
 

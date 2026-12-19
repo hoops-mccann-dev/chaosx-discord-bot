@@ -182,3 +182,17 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
 - **Linked back.** The member is the issue's reporter (`discord_issues`, source `correction`). When it is closed as
   completed, `routine_issue_followup` tells them once that the correction is in the docs. The tooling sync pulls
   the fixed docs, so the next answer uses them. There is one doc issue per correction ever.
+
+## The weekly gaps note is retired into the shared records (D-396; 2026-12-19)
+
+- **What it was.** Every Sunday, `routine_feedback_gaps` posted 👎 answers, repeated or unanswered help-center
+  questions and written corrections in #moderator-only, quoting members' text with their display names. It had no
+  ids, acknowledgement or resolution, so the same rows came back each week.
+- **Where its signals go now.**
+  - Question counts per category and outcome reach the improvement loop as daily records (`usage_totals`, #8).
+  - A member's 👎 on an answer turns their latest `worked` question of that category today into `failed`
+    (`usage_totals.note_dislike`, from the panel button and the reaction).
+  - Corrections go through `/admin jobs action:corrections`, which turns them into doc fixes.
+  - `collect_gaps` stays for the owner's offline `scripts/feedback_report.py`.
+- The routine is gone from the schedule. Its registry row stays, off and marked RETIRED, so `/admin automation`
+  still explains it.

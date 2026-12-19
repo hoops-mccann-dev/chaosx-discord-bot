@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from chaosx_bot import engagement, feedback_loop, help_center
-from chaosx_bot.routine_posts import FEEDBACK_GAPS, ISSUE_FOLLOWUP, ROUTINE_POSTS, plan_due_posts
+from chaosx_bot.routine_posts import ISSUE_FOLLOWUP, ROUTINE_POSTS, plan_due_posts
 from chaosx_bot.storage import AUTOMATION_DESCRIPTIONS, DEFAULT_AUTOMATIONS
 
 OWNER = 789502982122373150
@@ -216,26 +216,6 @@ def _gaps_db(path):
                                           message_id=500, from_owner=True)
 
 
-def test_gaps_post_is_silent_without_news(tmp_path):
-    db = tmp_path / "empty.db"
-    sqlite3.connect(db).close()
-    conn = sqlite3.connect(db)
-    facts = feedback_loop.collect_gaps(conn, since_iso=_iso(-7 * 24 * 60), owner_id=OWNER)
-    assert feedback_loop.gaps_post_text(facts) == ""
-
-
-def test_gaps_post_lists_dislikes_corrections_and_docs(tmp_path):
-    db = tmp_path / "g.db"
-    _gaps_db(db)
-    conn = sqlite3.connect(db)
-    facts = feedback_loop.collect_gaps(conn, since_iso=_iso(-7 * 24 * 60), owner_id=OWNER, help_channel_ids=[HELP])
-    text = feedback_loop.gaps_post_text(facts)
-    assert "👎 answers (1)" in text and "switch providers" in text and "no Repair button" in text
-    assert "Written corrections (1)" in text and "Holly" in text
-    assert "HOI4 Agentic Setup README" in text
-    assert "<@" not in text and len(text) < 1800
-
-
 def test_unanswered_questions_skip_answered_and_link_only(tmp_path):
     db = tmp_path / "u.db"
     _history_db(db)
@@ -289,13 +269,12 @@ def test_cluster_questions_needs_two_members():
 
 def test_routines_are_registered_and_enabled_by_default():
     names = [spec.name for spec in ROUTINE_POSTS]
-    assert FEEDBACK_GAPS.name in names and ISSUE_FOLLOWUP.name in names
-    for name in (FEEDBACK_GAPS.name, ISSUE_FOLLOWUP.name):
-        assert DEFAULT_AUTOMATIONS[name] == 1 and AUTOMATION_DESCRIPTIONS[name]
-    now = datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc)  # Sunday after the 17:00 slot
-    due = plan_due_posts([FEEDBACK_GAPS, ISSUE_FOLLOWUP], now=now, states={}, enabled={FEEDBACK_GAPS.name: True, ISSUE_FOLLOWUP.name: True})
-    assert [spec.name for spec in due] == [FEEDBACK_GAPS.name, ISSUE_FOLLOWUP.name]
-    recent = {ISSUE_FOLLOWUP.name: {"checked_at": (now - timedelta(hours=1)).isoformat()},
-              FEEDBACK_GAPS.name: {"period_key": "2026-W48"}}
-    assert plan_due_posts([FEEDBACK_GAPS, ISSUE_FOLLOWUP], now=now, states=recent,
-                          enabled={FEEDBACK_GAPS.name: True, ISSUE_FOLLOWUP.name: True}) == []
+    assert ISSUE_FOLLOWUP.name in names
+    assert "routine_feedback_gaps" not in names  # retired into the shared records (usage_totals)
+    assert DEFAULT_AUTOMATIONS["routine_feedback_gaps"] == 0 and "RETIRED" in AUTOMATION_DESCRIPTIONS["routine_feedback_gaps"]
+    assert DEFAULT_AUTOMATIONS[ISSUE_FOLLOWUP.name] == 1 and AUTOMATION_DESCRIPTIONS[ISSUE_FOLLOWUP.name]
+    now = datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc)
+    due = plan_due_posts([ISSUE_FOLLOWUP], now=now, states={}, enabled={ISSUE_FOLLOWUP.name: True})
+    assert [spec.name for spec in due] == [ISSUE_FOLLOWUP.name]
+    recent = {ISSUE_FOLLOWUP.name: {"checked_at": (now - timedelta(hours=1)).isoformat()}}
+    assert plan_due_posts([ISSUE_FOLLOWUP], now=now, states=recent, enabled={ISSUE_FOLLOWUP.name: True}) == []

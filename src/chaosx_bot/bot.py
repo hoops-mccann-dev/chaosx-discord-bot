@@ -333,7 +333,6 @@ from .routine_posts import (
     preferred_revision,
     DEV_DIGEST,
     DIGEST_WINDOW_DAYS,
-    FEEDBACK_GAPS,
     ISSUE_FOLLOWUP,
     RELEASE_POSTS,
     ROUTINE_POSTS,
@@ -3270,10 +3269,6 @@ class ChaosXBot(discord.Client):
                 ["routine_release_posts", "routine_tool_releases"],
                 str(routine_release_channel),
             )
-        if self.settings.moderator_channel_id:
-            await self.store.set_automation_destination(
-                [FEEDBACK_GAPS.name], str(self.settings.moderator_channel_id)
-            )
         await self.store.set_automation_destination([ISSUE_FOLLOWUP.name], "reporter DMs")
         await self.webhook_server.start()
         await self.update_application_description()
@@ -3767,7 +3762,6 @@ class ChaosXBot(discord.Client):
                 weekday=self.settings.intel_digest_weekday,
                 hour_utc=self.settings.intel_digest_hour_utc,
             ),
-            FEEDBACK_GAPS,
             ISSUE_FOLLOWUP,
         ]
 
@@ -3792,8 +3786,6 @@ class ChaosXBot(discord.Client):
         if spec.name == SERVER_INTEL.name:
             # Not a public destination: where the intel DM falls back to in a DM-blocked guild.
             return self.settings.automation_reminder_channel_id
-        if spec.name == FEEDBACK_GAPS.name:
-            return self.settings.moderator_channel_id or None
         if spec.name == ISSUE_FOLLOWUP.name:
             return None  # DMs to the reporter only; never a channel
         return self.settings.routine_posts_channel_id
@@ -5975,9 +5967,6 @@ class ChaosXBot(discord.Client):
                 )
                 continue
             state = states.get(spec.name) or {}
-            if spec.name == FEEDBACK_GAPS.name:
-                results.append(await self._post_feedback_gaps(spec, preview=preview))
-                continue
             if spec.name == ISSUE_FOLLOWUP.name:
                 results.append(await self._run_issue_followup(spec, preview=preview))
                 continue
@@ -5998,44 +5987,6 @@ class ChaosXBot(discord.Client):
             int(getattr(self.settings, "issues_channel_id", 0) or 0),
         ]
         return [cid for cid in ids if cid] or list(feedback_loop.DEFAULT_HELP_CHANNEL_IDS)
-
-    async def _post_feedback_gaps(self, spec: RoutinePostSpec, *, preview: bool) -> RoutinePostResult:
-        """Weekly help center gaps note for the moderators; silent when the week brought nothing new."""
-        since = (utcnow() - timedelta(days=7)).isoformat(timespec="seconds")
-        db_path = self.settings.db_path
-        owner_id = int(self.settings.owner_id or 0)
-        help_ids = self._help_channel_ids()
-
-        def _collect() -> dict[str, Any]:
-            conn = sqlite3.connect(str(db_path), timeout=30)
-            try:
-                conn.execute("PRAGMA busy_timeout = 30000")
-                return feedback_loop.collect_gaps(conn, since_iso=since, owner_id=owner_id, help_channel_ids=help_ids)
-            finally:
-                conn.close()
-
-        try:
-            facts = await asyncio.to_thread(_collect)
-        except Exception as exc:
-            return RoutinePostResult(name=spec.name, action="error", detail=f"collect failed: {type(exc).__name__}: {exc}")
-        text = feedback_loop.gaps_post_text(facts)
-        if not text:
-            if not preview:
-                # Nothing new: count the week as done so the tick does not re-check it every ten minutes.
-                await self.store.record_routine_post(
-                    spec.name,
-                    period_key=weekly_period_key(utcnow()),
-                    checked_at=utcnow().isoformat(),
-                    status="quiet",
-                    detail="nothing new this week",
-                )
-            return RoutinePostResult(name=spec.name, action="skipped", detail="nothing new this week")
-        text = self._scrub_never_mention(sanitize_post(text))
-        result = await self._deliver_routine_post(spec, text=text, preview=preview)
-        if preview:
-            return result
-        await self._record_weekly_routine_post(spec, result)
-        return result
 
     async def _dm_member(self, user_id: int, text: str) -> str:
         """``sent`` | ``closed`` (DMs off or user gone; never retried) | ``error`` (transient)."""
@@ -7086,6 +7037,8 @@ class ChaosXBot(discord.Client):
                 answer=answer or (message.content or ""),
                 comment="(rated by reaction)",
             )
+            if rating == "down":
+                count_member_dislike(self, payload.user_id, question)
             await self.store.audit(
                 actor_id=payload.user_id,
                 guild_id=payload.guild_id,
@@ -10700,6 +10653,14 @@ def count_member_question(bot: "ChaosXBot", member_id: int, question: str, **kwa
     if totals is None or int(member_id) == int(getattr(bot.settings, "owner_id", 0) or 0):
         return
     totals.note_question(member_id, question, **kwargs)
+
+
+def count_member_dislike(bot: Any, member_id: int, question: str) -> None:
+    """A member's 👎 on an answer reaches the daily totals as a failed question (usage_totals.note_dislike)."""
+    totals = getattr(bot, "usage_totals", None)
+    if totals is None or int(member_id) == int(getattr(bot.settings, "owner_id", 0) or 0):
+        return
+    totals.note_dislike(member_id, question)
 
 
 async def run_public_ask_message(

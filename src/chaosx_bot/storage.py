@@ -357,7 +357,7 @@ DEFAULT_AUTOMATIONS = {
     "routine_release_posts": 1,
     "routine_tool_releases": 1,
     "routine_server_intel": 1,
-    "routine_feedback_gaps": 1,
+    "routine_feedback_gaps": 0,
     "routine_issue_followup": 1,
 }
 
@@ -376,7 +376,7 @@ AUTOMATION_DESCRIPTIONS = {
     "routine_tool_releases": "Autonomous tool release announcements: posts in #updates when one of the modding tools publishes a new GitHub release.",
     "routine_release_posts": "Autonomous release announcements: posts when the mod version in descriptor.mod changes (or a GitHub release appears).",
     "routine_server_intel": "Private weekly server-intel DM to the owner: what people asked, where ChaosX could not help, activity, moderation, and his admin actions.",
-    "routine_feedback_gaps": "Weekly help center gaps note in #moderator-only: 👎 answers, repeated or unanswered help-center questions, written corrections, and which README likely lacks the answer. Silent when nothing is new.",
+    "routine_feedback_gaps": "RETIRED (19 Dec 2026): the weekly gaps note posted members' text and names in #moderator-only. Its counts now reach the improvement loop's shared usage records, a thumbs-down included. Kept only so the registry row stays visible; nothing runs it.",
     "routine_issue_followup": "Every few hours: checks GitHub issues filed from Discord and DMs the reporter once when one is closed as completed. Never posts in a channel.",
 }
 

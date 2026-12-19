@@ -860,6 +860,9 @@ class AnswerPanelView(discord.ui.View):
                 knowledge_gaps.record_dislike(db_path, question=self.question)
             except Exception as exc:
                 print(f"[panel] gap record failed: {type(exc).__name__}: {exc}", flush=True)
+            totals = getattr(self.bot, "usage_totals", None)  # the 👎 reaches the shared records (usage_totals)
+            if totals is not None and int(interaction.user.id) != int(getattr(self.bot.settings, "owner_id", 0) or 0):
+                totals.note_dislike(interaction.user.id, self.question)
         # The rating is in the database before the box opens, so closing the box still counts the thumb.
         await interaction.response.send_modal(
             FeedbackModal(self.bot, feedback_id=feedback_id, rating=rating)
