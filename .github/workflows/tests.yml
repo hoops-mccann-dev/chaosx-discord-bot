@@ -26,4 +26,6 @@ jobs:
       - name: Install
         run: uv sync --extra dev --frozen
       - name: Test
-        run: timeout 900 uv run pytest -p no:cacheprovider --ignore=tests/bench_ask.py -o faulthandler_timeout=120 -o console_output_style=classic -v --durations=15
+        env:
+          CHAOSX_TEST_HARD_EXIT: "1"
+        run: timeout 900 uv run pytest -q -p no:cacheprovider --ignore=tests/bench_ask.py -o faulthandler_timeout=120 --durations=10

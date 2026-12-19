@@ -77,7 +77,9 @@ class _RefreshableCatalog:
         self._refresh_seconds = refresh_seconds
         self._cond = threading.Condition()
         self._records: list[Any] | None = None
-        self._last_scan = 0.0
+        # -inf, not 0.0: time.monotonic() counts from boot, so on a host up for less than refresh_seconds a 0.0
+        # still looked fresh and invalidate() did nothing (found on a fresh CI runner).
+        self._last_scan = float("-inf")
         self._scanning = False
         if auto_warm:
             threading.Thread(
@@ -112,7 +114,7 @@ class _RefreshableCatalog:
         """Force the next lookup to re-scan (used by tests and admin resets)."""
 
         with self._cond:
-            self._last_scan = 0.0
+            self._last_scan = float("-inf")
             self._cond.notify_all()
 
 
