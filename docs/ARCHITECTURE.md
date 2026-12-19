@@ -99,16 +99,25 @@ These are behavioural contracts, not cosmetic preferences; each has tests.
   and details are never read, because they come from or echo a member's command. Calls to the private `chaosx.*`
   plugin are never recorded. Each row is classified `tool`, `caller` (config or a target that does not exist) or
   `environment` (timeouts and memory on the small host).
-- **How it is reported.** Only through `/admin jobs action:faults` (owner gate of `run_owner_op`; `/admin` is at Discord's 25-subcommand limit). `action:fault-draft` runs the kit's
-  `.tools/report_fault.py` (found in a tooling root, or `CHAOSX_FAULT_REPORTER_PATH`): repository mapping, duplicate
-  search, privacy filter and flood cap all come from the kit. The draft is written only from the signature with
+- **How it is reported: automatically (D-395), capped.** A signature holds nothing a member wrote, so the bot files
+  it like any agent does, through the kit's `.tools/report_fault.py` (found in a tooling root, or
+  `CHAOSX_FAULT_REPORTER_PATH`): repository mapping, duplicate search (a comment on an open duplicate instead of a new
+  issue), privacy filter and flood cap all come from the kit. The report is written only from the signature with
   invented example values; before the kit runs, the bot refuses Discord-id-shaped numbers and mentions, and runs the
-  kit's filter against the mod checkout so the mod's own tags, namespaces and name are refused too. `action:fault-file`
-  files it with the owner's confirmation as the yes.
-- **Why never automatic.** D-395 makes automatic filing the default for a modder's own agent. Here the calls are
-  triggered by community members, and `gh` on the host is the maintainer's account, so the bot's boundary (nothing a
-  member does makes the bot post anything) sits on top: the reporter workspace always has
-  `report_tool_faults_automatically: false`.
+  kit's filter against the mod checkout so the mod's own tags, namespaces and name are refused too.
+- **The caps answer volume, not a human in the loop.** The hourly worker (`file_tool_faults`, `tool_faults.auto_file`)
+  files only `tool` faults (never `caller` or `environment`) in state `new`, only after the signature occurred on
+  `CHAOSX_FAULT_REPORT_MIN_DAYS` (3) separate UTC days (`tool_fault_days`), so one member provoking one fault however
+  often in a day files nothing; at most `CHAOSX_FAULT_REPORT_DAILY_CAP` (3) a day (`tool_fault_filings`), on top of the
+  kit's own ledger (once per signature, 3 a day); and once per signature ever (the row becomes `filed`, or `drafted`
+  when the reporter did not file it). The owner gets a DM with each link.
+- **The owner commands stay** for review and dismissal: `/admin jobs action:faults` lists, `fault-draft` and
+  `fault-file` act on one now, `fault-dismiss` keeps one from ever being filed (owner gate of `run_owner_op`; `/admin`
+  is at Discord's 25-subcommand limit). `CHAOSX_FAULT_REPORT_AUTO=false` turns the worker off.
+- **Without the reporter it degrades.** When the reporter is not on the host, or cannot load (a kit checkout whose
+  reporter imports `lib/` helpers it does not have), the worker logs `[faults] ... recorded, not filed: ...` and
+  the fault waits; the owner command answers `NOT FILED: the kit reporter ... could not load`. Member commands
+  only record a signature and never load the reporter.
 ## Daily usage totals for the improvement loop (D-396, D-397; 2026-12-19)
 
 - **Contract.** `hoi4-factory/docs/02-architecture/improvement-loop-contract.md`, section 2 (the ChaosX paragraph) and

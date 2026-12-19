@@ -2309,7 +2309,7 @@ Use this only for private owner tools. If you are unsure, use `/admin ask` and w
 - `/admin user-memory [user:<name or ID>] [public:<bool>]` — owner-only viewer for saved per-user memory (profile summarizations only; recent raw messages stay internal). With no user, dumps summaries for every user in the database that has memory saved (users who have never sent messages are skipped, always ephemeral). With a specific user, the optional `public:true` posts the answer as a normal channel message instead of ephemeral; user mentions are clickable so you can open their profile.
 - `/admin scan-history [limit:<n>]` — owner-only backfill: reads all readable channel/thread history in the server, captures it into conversation memory, and force-builds user profiles in the background (deduped, so it is safe to rerun). Results are posted to the command channel when finished.
 - `/admin jobs [action:cancel job:<name>]` — the bot's loops, automations, routine posts, the knowledge-refresh timer/units and running MCP/rebuild processes. `cancel` stops only what is safe to stop (refresh, reindex, history backfill, playtest synthesis).
-- `/admin jobs action:faults` (then `action:fault-draft|fault-file|fault-dismiss job:<n>`) — HOI4 Agent Tools fault signatures (tool, version, call, error codes; never member input). `draft` runs the kit's fault reporter (duplicate search, privacy filter); `file` files it upstream with your confirmation. Never automatic.
+- `/admin jobs action:faults` (then `action:fault-draft|fault-file|fault-dismiss job:<n>`) — HOI4 Agent Tools fault signatures (tool, version, call, error codes; never member input). `draft` runs the kit's fault reporter (duplicate search, privacy filter); `file` files it upstream now; `dismiss` keeps it from being filed. Tool faults seen on 3 separate days are filed automatically, at most 3 a day, and you get a DM with each link.
 - `/admin permissions-audit` — Discord roles with Administrator/Manage Server/Roles/Channels/Ban/Kick/Mention Everyone, channels whose @everyone overwrites allow those, and whether the bot's role sits above the roles it manages. Use after invite/role/permission changes.
 
 Removed from your command surface: config dumps, rollback drafts, separate Hermes routing, separate server groups, and tiny role-management commands. Use `/admin ask` instead if you ever need that kind of inspection.
@@ -3546,6 +3546,8 @@ class ChaosXBot(discord.Client):
             self._tooling_sync_task = asyncio.create_task(self._tooling_sync_worker(45), name="chaosx-tooling-sync")
         if getattr(self, "_usage_totals_task", None) is None or self._usage_totals_task.done():
             self._usage_totals_task = asyncio.create_task(self._usage_totals_worker(120), name="chaosx-usage-totals")
+        if getattr(self, "_fault_filing_task", None) is None or self._fault_filing_task.done():
+            self._fault_filing_task = asyncio.create_task(self._fault_filing_worker(300), name="chaosx-fault-filing")
         if getattr(self, "_bot_spam_banter_task", None) is None or self._bot_spam_banter_task.done():
             self._bot_spam_banter_task = asyncio.create_task(
                 self._bot_spam_banter_worker(90), name="chaosx-bot-spam-banter"
@@ -5638,6 +5640,51 @@ class ChaosXBot(discord.Client):
                 except Exception as exc:  # never let the loop die
                     print(f"[usage] flush failed: {type(exc).__name__}", flush=True)
             await asyncio.sleep(6 * 3600)
+
+    async def _fault_filing_worker(self, delay_seconds: int) -> None:
+        """Every hour: file the tool faults that earned it (D-395), under the caps in ``tool_faults.auto_file``."""
+        await asyncio.sleep(max(30, delay_seconds))
+        while True:
+            try:
+                await self.file_tool_faults()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # never let the loop die
+                print(f"[faults] tick failed: {type(exc).__name__}", flush=True)
+            await asyncio.sleep(3600)
+
+    async def file_tool_faults(
+        self, *, run: Callable[[list[str]], tuple[int, str]] | None = None, gh_present: bool | None = None
+    ) -> list[dict[str, Any]]:
+        """One round of automatic filing; tells the owner by DM what was filed (D-395: say what was reported)."""
+        settings = self.settings
+        store = getattr(self, "fault_store", None)
+        if store is None or not settings.fault_report_auto or settings.fault_report_daily_cap <= 0:
+            return []
+        mod_root = settings.focus_tree_repo or settings.chaos_redux_repo
+        results = await asyncio.to_thread(
+            tool_faults.auto_file,
+            store,
+            reporter=tool_faults.find_reporter(settings.fault_reporter_path, settings.extra_knowledge_roots),
+            mod_root=mod_root if mod_root and Path(mod_root).is_dir() else None,
+            state_dir=fault_report_state_dir(settings),
+            min_days=settings.fault_report_min_days,
+            daily_cap=settings.fault_report_daily_cap,
+            run=run,
+            gh_present=gh_present,
+        )
+        filed = [entry for entry in results if entry["url"]]
+        if filed:
+            lines = ["I reported HOI4 Agent Tools faults upstream (signature only, no member input):"]
+            lines += [f"- `#{entry['id']}` `{entry['call']}`: {entry['url']}" for entry in filed]
+            lines.append("Review or dismiss with `/admin jobs action:faults`.")
+            channel = await self._owner_dm_channel()
+            if channel is not None:
+                try:
+                    await channel.send("\n".join(lines), allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException as exc:
+                    print(f"[faults] owner DM failed: {type(exc).__name__}", flush=True)
+        return results
 
     async def _bot_spam_banter_worker(self, delay_seconds: int) -> None:
         """Occasionally start a light conversation in #bot-spam with a recently active member.
@@ -12510,6 +12557,10 @@ async def playtest_cancel_text(bot: "ChaosXBot", interaction: discord.Interactio
     return "\n".join(lines), "; ".join(done + [f"failed {f}" for f in failed])[:900]
 
 
+def fault_report_state_dir(settings: Settings) -> Path:
+    return settings.fault_report_state_dir or (Path(settings.db_path).resolve().parent / "fault-reports")
+
+
 async def admin_faults_text(
     bot: "ChaosXBot",
     action: str,
@@ -12544,7 +12595,7 @@ async def admin_faults_text(
             "or pull the kit into a tooling root.",
             "no reporter",
         )
-    state_dir = settings.fault_report_state_dir or (Path(settings.db_path).resolve().parent / "fault-reports")
+    state_dir = fault_report_state_dir(settings)
     mod_root = settings.focus_tree_repo or settings.chaos_redux_repo
     status, output, url = await asyncio.to_thread(
         tool_faults.run_reporter,

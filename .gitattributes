@@ -1,0 +1,8 @@
+# Line endings are LF in the repository and in every checkout, whatever core.autocrlf says (see #7).
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.db binary

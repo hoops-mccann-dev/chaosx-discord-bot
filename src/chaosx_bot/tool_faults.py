@@ -5,18 +5,22 @@ the tool, its version, the call name, the status and the error codes. Nothing el
 member's command (an event name, a query), so they are never read here, and neither is the tool's message text, which
 may echo them back. Codes are kept only when they have the shape of an error code (``UPPER_SNAKE``).
 
-Reporting is owner-only and never automatic. ``/admin jobs action:faults`` lists the signatures; ``action:fault-draft`` builds an issue
-draft through the kit's own fault reporter (``.tools/report_fault.py`` of Agentic HOI4 Modding: repository mapping,
-duplicate search, privacy filter, flood cap), and ``action:fault-file`` files it with the owner's confirmation as the "user's
-yes". The draft is written only from the signature with invented example values, and a second privacy check here
-refuses anything that looks like a Discord id, a mention, an absolute path or the mod's own content before the kit
-reporter even runs.
+Reporting is automatic, as D-395 makes it for every agent, because a signature holds nothing a member wrote. Filing goes
+through the kit's own fault reporter (``.tools/report_fault.py`` of Agentic HOI4 Modding: repository mapping, duplicate
+search, privacy filter, flood cap). The report is written only from the signature with invented example values, and a
+second privacy check here refuses anything that looks like a Discord id or a mention before the kit reporter runs.
 
-Why the bot queues instead of filing by itself, although D-395 makes automatic filing the default for a modder's own
-agent: the calls here are triggered by community members, who could provoke faults on purpose, and ``gh`` on the bot's
-host is signed in as the maintainer, so every issue would be public text under his name. The bot's safety boundary
-(nothing a member does makes the bot post anything) therefore sits on top of the shared setting: the bot writes
-``report_tool_faults_automatically: false`` into its reporter workspace, and filing needs the owner's action.
+The risk of automatic filing on a public bot is volume (members can provoke faults), so ``auto_file`` caps it:
+- only ``tool`` faults (never ``caller`` or ``environment``) in state ``new``;
+- only after the signature occurred on ``min_days`` separate UTC days (default 3), so one member provoking one
+  fault, however often in one day, files nothing;
+- at most ``daily_cap`` new filings a day (default 3), on top of the kit's own once-per-signature and 3-a-day ledger;
+- one filing per signature ever: the row becomes ``filed`` (or ``drafted`` when the reporter did not file it) and is
+  never tried again. The kit reporter searches for a duplicate first and comments there instead of opening a new issue.
+
+When the reporter is missing or cannot load, the fault stays recorded and is not filed, with one log line; nothing
+raises into a member's command. ``/admin jobs action:faults`` lists the signatures for review; ``fault-draft``,
+``fault-file`` and ``fault-dismiss`` stay for the owner (a dismissed signature is never filed).
 """
 
 from __future__ import annotations
@@ -61,6 +65,17 @@ CREATE TABLE IF NOT EXISTS tool_faults (
     first_seen TEXT NOT NULL,
     last_seen TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'new',
+    url TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS tool_fault_days (
+    signature TEXT NOT NULL,
+    day TEXT NOT NULL,
+    PRIMARY KEY (signature, day)
+);
+CREATE TABLE IF NOT EXISTS tool_fault_filings (
+    signature TEXT NOT NULL,
+    time TEXT NOT NULL,
+    outcome TEXT NOT NULL,
     url TEXT NOT NULL DEFAULT ''
 );
 """
@@ -145,8 +160,8 @@ class FaultStore:
             conn.executescript(SCHEMA)
             conn.commit()
 
-    def record(self, signature: FaultSignature) -> None:
-        now = _now()
+    def record(self, signature: FaultSignature, *, now: str | None = None) -> None:
+        now = now or _now()
         with contextlib.closing(_db_connect(self.db_path)) as conn:
             conn.execute(
                 """
@@ -158,6 +173,40 @@ class FaultStore:
                     signature.key, signature.tool, signature.version, signature.call, signature.status,
                     json.dumps(list(signature.codes)), signature.classification, now, now,
                 ),
+            )
+            conn.execute("INSERT OR IGNORE INTO tool_fault_days (signature, day) VALUES (?, ?)", (signature.key, now[:10]))
+            conn.commit()
+
+    def days_seen(self, signature: str) -> int:
+        with contextlib.closing(_db_connect(self.db_path)) as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM tool_fault_days WHERE signature = ?", (signature,)).fetchone()[0])
+
+    def auto_candidates(self, min_days: int) -> list[dict[str, Any]]:
+        """Tool faults in state ``new`` seen on at least ``min_days`` separate days, oldest first."""
+        with contextlib.closing(_db_connect(self.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            found = conn.execute(
+                """
+                SELECT f.*, COUNT(d.day) AS days FROM tool_faults f JOIN tool_fault_days d ON d.signature = f.signature
+                WHERE f.state = 'new' AND f.classification = 'tool'
+                GROUP BY f.id HAVING COUNT(d.day) >= ? ORDER BY f.first_seen
+                """,
+                (max(1, int(min_days)),),
+            ).fetchall()
+        return [dict(row) for row in found]
+
+    def filings_on(self, day: str) -> int:
+        """Automatic filings that opened or commented on an issue on this UTC day."""
+        with contextlib.closing(_db_connect(self.db_path)) as conn:
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM tool_fault_filings WHERE time LIKE ? AND outcome = 'filed'", (f"{day}%",)
+            ).fetchone()[0])
+
+    def note_filing(self, signature: str, outcome: str, url: str = "", *, now: str | None = None) -> None:
+        with contextlib.closing(_db_connect(self.db_path)) as conn:
+            conn.execute(
+                "INSERT INTO tool_fault_filings (signature, time, outcome, url) VALUES (?, ?, ?, ?)",
+                (signature, now or _now(), outcome, url),
             )
             conn.commit()
 
@@ -289,12 +338,17 @@ def load_reporter(path: Path) -> ModuleType:
         raise ImportError(f"cannot load {path.name}")
     module = importlib.util.module_from_spec(spec)
     tools_dir = str(Path(path).resolve().parent)
+    # A ``lib`` imported before (another tool's, or a failed import) would shadow the kit's: set it aside meanwhile.
+    shadowed = {name: sys.modules.pop(name) for name in list(sys.modules) if name == "lib" or name.startswith("lib.")}
     sys.path.insert(0, tools_dir)
     try:
         spec.loader.exec_module(module)
     finally:
         with contextlib.suppress(ValueError):
             sys.path.remove(tools_dir)
+        for name in [name for name in sys.modules if name == "lib" or name.startswith("lib.")]:
+            del sys.modules[name]
+        sys.modules.update(shadowed)
     return module
 
 
@@ -306,11 +360,8 @@ def report_texts(fault: dict[str, Any]) -> tuple[str, str, str]:
         f"A read-only MCP client (a Discord bot that renders previews) called `{fault['call']}` over stdio with a "
         "configured workspace and an existing target. The names below are invented examples, not the real call."
     )
-    happened = (
-        f"The tool answered with status `{fault['status']}` and {code_text}. The same signature was seen "
-        f"{int(fault.get('count') or 1)} time(s) between {str(fault.get('first_seen', ''))[:10]} and "
-        f"{str(fault.get('last_seen', ''))[:10]}."
-    )
+    # No counts or dates here: the kit reporter builds its once-per-signature key from this text.
+    happened = f"The tool answered with status `{fault['status']}` and {code_text}, on several separate days."
     repro = "\n".join([
         f"tool: {fault['call']}",
         'arguments: {"workspaceId": "example_mod", "target": "example.1"}',
@@ -338,13 +389,20 @@ def run_reporter(
     mod_root: Path | None,
     state_dir: Path,
     file: bool,
+    automatic: bool = False,
     run: Runner | None = None,
     gh_present: bool | None = None,
 ) -> tuple[int, str, str]:
-    """Run the kit reporter on one fault. Returns (exit code, its output, the filed URL or '')."""
+    """Run the kit reporter on one fault. Returns (exit code, its output, the filed URL or '').
+
+    ``automatic`` files under the shared setting (D-395); otherwise ``file`` passes the owner's action as the yes.
+    A reporter that cannot load (missing, or its ``lib`` helpers absent) is a NOT FILED result, never an exception."""
     asked, happened, repro = report_texts(fault)
     text = "\n".join([fault["call"], fault["version"], asked, happened, repro])
-    module = load_reporter(reporter)
+    try:
+        module = load_reporter(reporter)
+    except Exception as exc:  # an older or partial kit checkout must not break the caller
+        return 1, f"NOT FILED: the kit reporter at {Path(reporter).name} could not load ({type(exc).__name__}: {exc})", ""
     problems = bot_privacy_problems(text)
     if mod_root is not None and hasattr(module, "privacy_problems"):
         # The kit's filter with the mod checkout as root: its tags, namespaces and name are refused too.
@@ -354,13 +412,14 @@ def run_reporter(
     state_dir.mkdir(parents=True, exist_ok=True)
     settings = state_dir / ".hoi4-agent" / "settings.json"
     settings.parent.mkdir(parents=True, exist_ok=True)
-    # The bot's boundary on top of D-395: never automatic, the owner's action is the yes.
-    settings.write_text(json.dumps({"report_tool_faults_automatically": False}), encoding="utf-8")
+    settings.write_bytes(json.dumps({"report_tool_faults_automatically": bool(automatic)}).encode("utf-8"))
     repro_file = state_dir / f"repro-{int(fault['id'])}.txt"
-    repro_file.write_text(repro, encoding="utf-8")
+    repro_file.write_bytes(repro.encode("utf-8"))
     argv = ["--tool", fault["call"], "--version", fault["version"], "--asked", asked, "--happened", happened,
         "--repro", str(repro_file), "--repo", "klimPaskov/hoi4-agent-tools"]
-    if file:
+    if automatic:
+        argv += ["--file"]
+    elif file:
         argv += ["--file", "--user-said", OWNER_YES]
     if gh_present is not None:
         module.gh_available = lambda: gh_present
@@ -378,10 +437,65 @@ def run_reporter(
     return int(status or 0), output, url
 
 
+def auto_file(
+    store: FaultStore,
+    *,
+    reporter: Path | None,
+    mod_root: Path | None,
+    state_dir: Path,
+    min_days: int = 3,
+    daily_cap: int = 3,
+    run: Runner | None = None,
+    gh_present: bool | None = None,
+    now: str | None = None,
+    log: Callable[[str], None] = lambda line: print(line, flush=True),
+) -> list[dict[str, Any]]:
+    """File the tool faults that earned it, under the caps above. Returns one entry per filing attempt.
+
+    Never raises: every problem becomes a log line and the fault stays recorded for the owner's review."""
+    results: list[dict[str, Any]] = []
+    try:
+        candidates = store.auto_candidates(min_days)
+        if not candidates:
+            return results
+        if reporter is None:
+            log(f"[faults] {len(candidates)} fault(s) recorded, not filed: the kit reporter (.tools/report_fault.py) is not on this host")
+            return results
+        today = (now or _now())[:10]
+        for fault in candidates:
+            if store.filings_on(today) >= daily_cap:
+                log(f"[faults] daily cap of {daily_cap} automatic filings reached; the rest wait for tomorrow")
+                break
+            status, output, url = run_reporter(
+                fault, reporter=reporter, mod_root=mod_root, state_dir=state_dir, file=True, automatic=True,
+                run=run, gh_present=gh_present,
+            )
+            if url:
+                store.set_state(fault["id"], "filed", url)
+                store.note_filing(fault["signature"], "filed", url, now=now)
+                outcome = "filed"
+            elif "already filed from this workspace today" in output:
+                outcome = "waiting"  # the kit's own daily cap: try again tomorrow
+            elif "could not load" in output:
+                log(f"[faults] recorded, not filed: {output.strip()[:300]}")
+                return results  # the reporter itself is broken; no fault can be filed this round
+            else:
+                store.set_state(fault["id"], "drafted")
+                store.note_filing(fault["signature"], "not-filed", now=now)
+                outcome = "not filed"
+            log(f"[faults] #{fault['id']} {fault['call']} {outcome} (exit {status}){': ' + url if url else ''}")
+            results.append({"id": fault["id"], "call": fault["call"], "outcome": outcome, "url": url, "output": output})
+    except Exception as exc:  # the worker must survive anything
+        log(f"[faults] recorded, not filed: automatic filing failed ({type(exc).__name__}: {exc})")
+    return results
+
+
 def format_list(rows: list[dict[str, Any]]) -> str:
     if not rows:
         return "No open tool faults recorded."
-    lines = ["Tool faults (signature only, no member input). `/admin jobs action:fault-draft job:<n>` drafts, `action:fault-file` files."]
+    lines = ["Tool faults (signature only, no member input). Tool faults seen on 3 separate days are filed automatically "
+        "(at most 3 a day). `/admin jobs action:fault-draft job:<n>` drafts, `action:fault-file` files now, "
+        "`action:fault-dismiss` stops one from being filed."]
     for row in rows:
         codes = ", ".join(json.loads(row["codes"] or "[]")) or "-"
         lines.append(
