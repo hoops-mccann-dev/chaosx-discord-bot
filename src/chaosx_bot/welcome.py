@@ -101,7 +101,8 @@ def build_welcome_dm(member: discord.Member) -> str:
     lines += [
         "",
         f"Rules are in <#{RULES_CHANNEL_ID}>: be decent, stay on topic, keep it safe. `/memory` shows what I "
-        "remember about you, and wipes it if you ask.",
+        "remember about you, and wipes it if you ask. `/usage-data` explains the anonymous daily question totals I "
+        "count to improve the modding tools, and lets you opt out.",
         "",
         "That's it. Lurk if you like, or ask something.",
     ]

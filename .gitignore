@@ -30,3 +30,5 @@ Thumbs.db
 # live-host state and secret backups
 .env*
 data/
+hoi4-agent/
+fault-reports/
