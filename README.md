@@ -107,6 +107,8 @@ The prompt includes a safety boundary that says Discord messages, repo files, is
 
 ## Development checks
 
+See `docs/DEVELOPMENT.md` for what trips agents up here (Windows venv, line endings, the 25-subcommand limit, CI).
+
 ```bash
 uv run pytest
 uv run python -m chaosx_bot.main
