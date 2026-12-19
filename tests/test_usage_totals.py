@@ -126,3 +126,9 @@ def test_a_thumbs_down_turns_that_members_answer_into_a_failure(tmp_path: Path):
     assert outcomes == {"worked": 1, "failed": 1}
     totals.opt_out(OTHER_ID)
     assert totals.note_dislike(OTHER_ID, question) is False
+
+
+def test_send_log_line_names_only_the_accepted_and_refused_counts():
+    assert usage_totals.send_log_line({"days": 1, "send": {"sent": 4, "refused": 1, "kept": 0, "status": "ok"}}) == "[usage] accepted 4, refused 1"
+    assert usage_totals.send_log_line({"days": 0, "send": {"sent": 0, "refused": 0, "kept": 2, "status": "down"}}) == ""
+    assert usage_totals.send_log_line({"days": 0}) == ""
