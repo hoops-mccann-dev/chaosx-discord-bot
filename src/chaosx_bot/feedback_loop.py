@@ -7,8 +7,10 @@ actually told it):
   ...", or the owner saying "don't do that" used to live only in the conversation logs. ``detect_feedback``
   spots it with cheap regex heuristics (an optional small model check settles the ambiguous ones) and
   ``record_written_feedback`` stores it in ``bot_feedback``. Nothing is ever said publicly about it.
-* **Weekly gaps.** ``collect_gaps`` + ``gaps_post_text`` summarise 👎 answers, repeated or unanswered
-  help-center questions, written corrections, and which README probably lacks the answer.
+* **Gaps.** ``collect_gaps`` gathers 👎 answers, repeated or unanswered help-center questions and written
+  corrections for the owner's offline ``scripts/feedback_report.py``. The weekly #moderator-only note that posted
+  them (with members' text and names) is retired: the counts reach the improvement loop's shared records
+  (``usage_totals``, a 👎 included).
 * **Closing the loop on issues.** Every GitHub issue filed from Discord is kept in ``discord_issues``; a
   routine checks their state and DMs the reporter once when one is closed as completed.
 
@@ -1110,58 +1112,6 @@ def collect_gaps(
         "doc_hints": doc_hints(gap_questions),
         "names": display_names(conn),
     }
-
-
-def gaps_has_news(facts: dict[str, Any]) -> bool:
-    return any(facts.get(key) for key in ("downvoted", "repeated", "unanswered", "corrections"))
-
-
-def gaps_post_text(facts: dict[str, Any], *, max_items: int = 4) -> str:
-    """The weekly #moderator-only post. Empty string when the week brought nothing new (stay silent)."""
-    if not gaps_has_news(facts):
-        return ""
-    names: dict[int, str] = facts.get("names") or {}
-
-    def who(user_id: Any) -> str:
-        try:
-            return names.get(int(user_id), "a member")
-        except (TypeError, ValueError):
-            return "a member"
-
-    since = _parse_when(facts.get("since"))
-    label = f" since {since.strftime('%d %b')}" if since else ""
-    lines = [f"**Help center gaps{label}**"]
-    downvoted = facts.get("downvoted") or []
-    if downvoted:
-        lines.append(f"\n**👎 answers ({len(downvoted)})**")
-        for item in downvoted[:max_items]:
-            note = str(item.get("comment") or "").strip()
-            note = "" if note in {"", "(rated by reaction)"} else f" — “{_one_line(note, 90)}”"
-            lines.append(f"- {_one_line(str(item.get('question') or '(question not stored)'), 110)}{note}")
-    repeated = facts.get("repeated") or []
-    if repeated:
-        lines.append(f"\n**Asked again and again ({len(repeated)})**")
-        for group in repeated[:max_items]:
-            lines.append(f"- {_one_line(group['text'], 110)} — ×{group['count']} by {group['users']} members")
-    unanswered = facts.get("unanswered") or []
-    if unanswered:
-        lines.append(f"\n**Unanswered ({len(unanswered)})**")
-        for item in unanswered[:max_items]:
-            lines.append(f"- {who(item['user_id'])}: {_one_line(item['text'], 110)}")
-    corrections = facts.get("corrections") or []
-    if corrections:
-        lines.append(f"\n**Written corrections ({len(corrections)})**")
-        for item in corrections[:max_items]:
-            lines.append(f"- {who(item['user_id'])} ({item['kind']}): {_one_line(item['text'], 120)}")
-    hints = facts.get("doc_hints") or []
-    if hints:
-        lines.append("\n**Docs that likely lack it**")
-        for hint in hints:
-            project = hint["project"]
-            example = f" (e.g. {hint['examples'][0]})" if hint["examples"] else ""
-            lines.append(f"- {project.name} README — {hint['count']} question(s){example}")
-    lines.append("\n-# Full detail: `scripts/feedback_report.py` on the host.")
-    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------------------------------------------

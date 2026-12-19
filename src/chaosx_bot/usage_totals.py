@@ -201,6 +201,26 @@ class UsageTotals:
                 )
                 conn.commit()
 
+    def note_dislike(self, member_id: int, question: str) -> bool:
+        """A member's 👎 on an answer: their latest ``worked`` question of the same category today becomes ``failed``.
+
+        This is how the retired weekly gaps note's 👎 list reaches the shared records. Only today's rows change,
+        because finished days may already be sent. Returns True when a row changed. Never raises."""
+        if not self.enabled:
+            return False
+        with contextlib.suppress(Exception):
+            if self.opted_out(member_id):
+                return False
+            with contextlib.closing(_db_connect(self.db_path)) as conn:
+                changed = conn.execute(
+                    "UPDATE usage_questions SET outcome = 'failed' WHERE rowid = (SELECT rowid FROM usage_questions"
+                    " WHERE day = ? AND member_key = ? AND category = ? AND outcome = 'worked' ORDER BY rowid DESC LIMIT 1)",
+                    (_today(), self.member_key(member_id), category_for(question)),
+                ).rowcount
+                conn.commit()
+            return bool(changed)
+        return False
+
     # -- the daily records -----------------------------------------------------------------------------------------
 
     def records_for(self, day: str) -> list[dict[str, Any]]:

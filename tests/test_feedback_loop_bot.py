@@ -12,7 +12,7 @@ import discord
 
 from chaosx_bot import bot as bot_module
 from chaosx_bot import feedback_loop, help_center
-from chaosx_bot.routine_posts import FEEDBACK_GAPS, ISSUE_FOLLOWUP, RoutinePostResult
+from chaosx_bot.routine_posts import ISSUE_FOLLOWUP, RoutinePostResult
 
 OWNER = 789502982122373150
 BOT_ID = 1526134739122262077
@@ -166,19 +166,6 @@ def _routine_stub(db):
         _help_channel_ids=lambda: [HELP], recorded=None,
     )
     return stub, delivered
-
-
-def test_weekly_gaps_post_is_silent_then_posts_when_there_is_news(tmp_path):
-    db = tmp_path / "d.db"
-    sqlite3.connect(db).close()
-    stub, delivered = _routine_stub(db)
-    result = asyncio.run(bot_module.ChaosXBot._post_feedback_gaps(stub, FEEDBACK_GAPS, preview=False))
-    assert result.action == "skipped" and delivered == []
-    assert stub.store.routine[0][1]["status"] == "quiet" and stub.store.routine[0][1]["period_key"]
-    feedback_loop.record_written_feedback(db, user_id=7, kind="correction", text="that's wrong, it's in Settings", message_id=1)
-    result = asyncio.run(bot_module.ChaosXBot._post_feedback_gaps(stub, FEEDBACK_GAPS, preview=False))
-    assert result.action == "posted" and "Written corrections (1)" in delivered[0]
-    assert stub.recorded is result
 
 
 def test_issue_followup_routine_dms_via_the_bot(tmp_path, monkeypatch):
