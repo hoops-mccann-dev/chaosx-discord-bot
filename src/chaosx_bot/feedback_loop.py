@@ -606,7 +606,7 @@ def record_issue(
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (_iso(), repo, number, url, title[:300], project_key, str(reporter_id), str(channel_id or ""),
-             "auto" if source == "auto" else "manual"),
+             source if source in {"auto", "idea"} else "manual"),
         )
         conn.commit()
         return int(cursor.lastrowid or 0) if cursor.rowcount else 0
@@ -709,6 +709,12 @@ def fixed_dm_text(*, title: str, project_name: str, url: str) -> str:
         "If it still happens with the newest version, say so in #help-center.")
 
 
+def idea_done_dm_text(*, title: str, url: str) -> str:
+    """For an accepted community idea (``idea_issues``): its author and voters follow the issue."""
+    return (f'The event idea "{display_title(title)}" that you filed or voted for is done in Chaos Redux: {url}. '
+        "It comes with the next release.")
+
+
 def classify_issue_state(state: str, state_reason: str) -> str:
     """``fixed`` | ``closed`` (not as completed) | ``open``."""
     state = (state or "").upper()
@@ -772,6 +778,7 @@ async def run_issue_followup(
     fetch_state: Callable[[str, int], Awaitable[dict[str, str] | None]] = github_issue_state,
     send_dm: Callable[[int, str], Awaitable[str]],
     limit: int = 40,
+    on_fixed: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> FollowupSummary:
     """Check every tracked issue and DM the reporter once when it is closed as completed.
 
@@ -798,9 +805,17 @@ async def run_issue_followup(
         summary.fixed += 1
         await asyncio.to_thread(update_issue_state, db_path, int(issue["id"]), state="fixed",
                                 state_reason=state.get("state_reason", ""), closed_at=state.get("closed_at", ""))
+        if on_fixed is not None:  # e.g. an accepted idea moves to shipped; its failure must not stop the DMs
+            try:
+                await on_fixed(issue)
+            except Exception as exc:
+                summary.notes.append(f"on_fixed failed for {issue['url']}: {type(exc).__name__}")
         project = projects.BY_KEY.get(str(issue.get("project_key") or ""))
         project_name = project.name if project else str(issue["repo"])
-        text = fixed_dm_text(title=str(issue.get("title") or ""), project_name=project_name, url=str(issue["url"]))
+        if issue.get("source") == "idea":
+            text = idea_done_dm_text(title=str(issue.get("title") or ""), url=str(issue["url"]))
+        else:
+            text = fixed_dm_text(title=str(issue.get("title") or ""), project_name=project_name, url=str(issue["url"]))
         # Members who hit the same problem later follow the issue (follow_issue) and are told too, once each.
         for follower_id, follower in await asyncio.to_thread(issue_followers, db_path, str(issue["repo"]), int(issue["number"])):
             if follower.isdigit() and await send_dm(int(follower), text) in {"sent", "closed"}:
