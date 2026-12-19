@@ -2401,6 +2401,8 @@ class ChaosXBot(discord.Client):
                 client_version=_bot_version(),
                 model=settings.ask_model,
             )
+            self.usage_totals.help_channel_ids = tuple(self._help_channel_ids())
+            self.usage_totals.owner_id = int(settings.owner_id or 0)
         except Exception as exc:  # noqa: BLE001 - usage totals are optional and must not stop the bot
             print(f"ChaosX usage totals off: {type(exc).__name__}", flush=True)
         self.focus_tree_catalog = FocusTreeCatalog(visual_repo)

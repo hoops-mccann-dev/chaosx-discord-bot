@@ -1061,6 +1061,60 @@ def unanswered_questions(
     return out
 
 
+def questions_without_reply(
+    conn: sqlite3.Connection,
+    *,
+    start: datetime,
+    end: datetime,
+    channel_ids: Iterable[int],
+    skip_authors: Iterable[int] = (),
+    window_seconds: int = 6 * 3600,
+) -> list[tuple[int, str]]:
+    """Member questions asked in the help channels between ``start`` and ``end`` that nobody answered: no message by
+    the bot, the owner or another member within the window and before the next member's new question.
+    Returns (author id, text) for counting; the caller keeps neither."""
+    ids = [int(c) for c in channel_ids]
+    if not ids or not _table_exists(conn, "message_archive"):
+        return []
+    bots = _bot_author_ids(conn)
+    skip = {int(a) for a in skip_authors}
+    marks = ",".join("?" * len(ids))
+    rows = conn.execute(
+        f"SELECT message_id, channel_id, author_id, content, created_at FROM message_archive "
+        f"WHERE channel_id IN ({marks}) AND created_at >= ? ORDER BY channel_id, created_at",
+        (*ids, _iso(start - timedelta(days=1))),
+    ).fetchall()
+    by_channel: dict[int, list[tuple[int, int, str, datetime]]] = {}
+    seen: set[int] = set()
+    for mid, cid, author, content, created in rows:
+        when = _parse_when(created)
+        if when is None or int(mid or 0) in seen:
+            continue
+        seen.add(int(mid or 0))
+        by_channel.setdefault(int(cid), []).append((int(mid or 0), int(author), str(content or ""), when))
+    out: list[tuple[int, str]] = []
+    for items in by_channel.values():
+        for index, (_mid, author, text, when) in enumerate(items):
+            if not (start <= when < end) or author in bots or author in skip:
+                continue
+            words = re.sub(r"https?://\S+|<a?:\w+:\d+>|<@!?\d+>", " ", text).strip()
+            if len(words) < 15 or "?" not in words or not looks_like_question(words):
+                continue  # a question mark is required: the same test that ends a reply span below
+            answered = False
+            for _m, later_author, later_text, later_when in items[index + 1:]:
+                if (later_when - when).total_seconds() > window_seconds:
+                    break
+                if later_author == author:
+                    continue
+                if later_author not in bots and later_author not in skip and "?" in later_text:
+                    break  # another member's new question: the channel moved on without an answer
+                answered = True  # the bot, the owner or another member replied before the next question
+                break
+            if not answered:
+                out.append((author, text))
+    return out
+
+
 def display_names(conn: sqlite3.Connection) -> dict[int, str]:
     if not _table_exists(conn, "users"):
         return {}
