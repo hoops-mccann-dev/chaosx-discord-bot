@@ -378,7 +378,7 @@ from . import answer_panel
 from . import banter_budget
 from . import engagement
 from . import bot_spam_banter, chat_gate, knowledge_gaps, member_memory, moderation_cases, moderation_guard, output_guard
-from . import idea_issues, tool_faults, tooling_sync, usage_totals
+from . import correction_fixes, idea_issues, tool_faults, tooling_sync, usage_totals
 from . import server_map, sticky, tool_releases
 from . import server_live
 from . import owner_ops
@@ -2311,6 +2311,7 @@ Use this only for private owner tools. If you are unsure, use `/admin ask` and w
 - `/admin scan-history [limit:<n>]` — owner-only backfill: reads all readable channel/thread history in the server, captures it into conversation memory, and force-builds user profiles in the background (deduped, so it is safe to rerun). Results are posted to the command channel when finished.
 - `/admin jobs [action:cancel job:<name>]` — the bot's loops, automations, routine posts, the knowledge-refresh timer/units and running MCP/rebuild processes. `cancel` stops only what is safe to stop (refresh, reindex, history backfill, playtest synthesis).
 - `/admin jobs action:faults` (then `action:fault-draft|fault-file|fault-dismiss job:<n>`) — HOI4 Agent Tools fault signatures (tool, version, call, error codes; never member input). `draft` runs the kit's fault reporter (duplicate search, privacy filter); `file` files it upstream now; `dismiss` keeps it from being filed. Tool faults seen on 3 separate days are filed automatically, at most 3 a day, and you get a DM with each link.
+- `/admin jobs action:corrections` (then `action:correction-fix job:"<n> [project-key] <the fix in your words>"` or `action:correction-dismiss job:<n>`) — corrections members gave ChaosX. `fix` files a doc issue in that project's repository with only your words; the member hears back when it is closed as completed.
 - `/admin permissions-audit` — Discord roles with Administrator/Manage Server/Roles/Channels/Ban/Kick/Mention Everyone, channels whose @everyone overwrites allow those, and whether the bot's role sits above the roles it manages. Use after invite/role/permission changes.
 
 Removed from your command surface: config dumps, rollback drafts, separate Hermes routing, separate server groups, and tiny role-management commands. Use `/admin ask` instead if you ever need that kind of inspection.
@@ -12631,6 +12632,40 @@ def fault_report_state_dir(settings: Settings) -> Path:
     return settings.fault_report_state_dir or (Path(settings.db_path).resolve().parent / "fault-reports")
 
 
+async def admin_corrections_text(bot: "ChaosXBot", verb: str, job: str) -> tuple[str, str]:
+    """The owner-only correction path (system 4). Only reachable through `run_owner_op`, which checks the owner."""
+    db_path = bot.settings.db_path
+    if verb in {"", "list"}:
+        rows = await asyncio.to_thread(correction_fixes.pending, db_path)
+        return correction_fixes.format_list(rows), f"list: {len(rows)}"
+    feedback_id, key, fix = correction_fixes.parse_job(job)
+    row = await asyncio.to_thread(correction_fixes.get, db_path, feedback_id) if feedback_id else None
+    if row is None or row["kind"] != "correction":
+        return "No such correction. Run `/admin jobs action:corrections` to list them.", "unknown correction"
+    if verb == "dismiss":
+        await asyncio.to_thread(correction_fixes.mark_reviewed, db_path, feedback_id)
+        return f"Correction #{feedback_id} dismissed.", f"dismiss {feedback_id}"
+    if verb != "fix":
+        return "Use `action:corrections`, or `action:correction-fix|correction-dismiss job:<n>`.", f"unsupported {verb[:20]!r}"
+    existing = await asyncio.to_thread(correction_fixes.fix_for, db_path, feedback_id)
+    if existing:
+        return f"Correction #{feedback_id} already has a doc issue: {existing}", "already fixed"
+    if len(fix) < 12:
+        return ("Write the fix in your own words after the number, e.g. `job:\"12 agent-tools The flag is X, not "
+            "Y\"`. The member's message is never copied into the issue."), "no fix text"
+    project = projects.get(key) if key else feedback_loop.doc_project_for(f"{row['text']} {row['bot_answer_excerpt']}")
+    title, body, problems = correction_fixes.issue_text(fix, project)
+    if problems:
+        return "Not filed: the fix text still has " + ", ".join(problems) + ".", "privacy"
+    ok, output = await create_github_issue(project.repo, title=title, body=body)
+    if not ok:
+        return f"Not filed (`gh`: {output[:300]}).", "gh failed"
+    url = await asyncio.to_thread(correction_fixes.remember, db_path, feedback_id=feedback_id, url_text=output,
+        title=title, project=project, member_id=row["user_id"])
+    return (f"Doc issue filed in {project.repo}: {url or output[:200]}. The member hears back when it is closed as "
+        "completed."), f"fix {feedback_id} -> {url}"
+
+
 async def admin_faults_text(
     bot: "ChaosXBot",
     action: str,
@@ -15531,12 +15566,16 @@ def register_commands(bot: ChaosXBot) -> None:
 
     @admin.command(name="jobs", description="List background jobs/timers; cancel the ones that are safe to stop.")
     @app_commands.describe(
-        action="list (default), cancel, or faults / fault-draft / fault-file / fault-dismiss",
-        job="Job to cancel, e.g. refresh, reindex, chaosx-history-backfill; or the fault number",
+        action="list, cancel, faults, fault-draft|file|dismiss, corrections, correction-fix|dismiss",
+        job="Job to cancel; a fault number; or \"<correction n> [project] <the fix in your words>\"",
     )
     async def admin_jobs(interaction: discord.Interaction, action: str = "list", job: str = "") -> None:
         async def work() -> tuple[str, str]:
             verb = (action or "list").strip().lower()
+            if verb == "corrections" or verb.startswith("correction-"):
+                # Written corrections -> owner-worded doc fixes in the source repository (system 4). Here for the
+                # same reason as the faults: /admin is at Discord's limit of 25 subcommands.
+                return await admin_corrections_text(bot, "list" if verb == "corrections" else verb.removeprefix("correction-"), job)
             if verb == "faults" or verb.startswith("fault-"):
                 # Agent Tools fault signatures (D-394/D-396). Here, not in their own subcommand: /admin is at
                 # Discord's limit of 25 subcommands.

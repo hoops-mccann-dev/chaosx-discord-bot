@@ -606,7 +606,7 @@ def record_issue(
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (_iso(), repo, number, url, title[:300], project_key, str(reporter_id), str(channel_id or ""),
-             source if source in {"auto", "idea"} else "manual"),
+             source if source in {"auto", "idea", "correction"} else "manual"),
         )
         conn.commit()
         return int(cursor.lastrowid or 0) if cursor.rowcount else 0
@@ -715,6 +715,12 @@ def idea_done_dm_text(*, title: str, url: str) -> str:
         "It comes with the next release.")
 
 
+def correction_done_dm_text(*, project_name: str, url: str) -> str:
+    """For a member whose correction of ChaosX became a doc fix (``correction_fixes``)."""
+    return (f"Thanks for correcting ChaosX. Your correction is now in the {project_name} docs: {url}. "
+        "The bot answers from them after its next sync.")
+
+
 def classify_issue_state(state: str, state_reason: str) -> str:
     """``fixed`` | ``closed`` (not as completed) | ``open``."""
     state = (state or "").upper()
@@ -814,6 +820,8 @@ async def run_issue_followup(
         project_name = project.name if project else str(issue["repo"])
         if issue.get("source") == "idea":
             text = idea_done_dm_text(title=str(issue.get("title") or ""), url=str(issue["url"]))
+        elif issue.get("source") == "correction":
+            text = correction_done_dm_text(project_name=project_name, url=str(issue["url"]))
         else:
             text = fixed_dm_text(title=str(issue.get("title") or ""), project_name=project_name, url=str(issue["url"]))
         # Members who hit the same problem later follow the issue (follow_issue) and are told too, once each.
