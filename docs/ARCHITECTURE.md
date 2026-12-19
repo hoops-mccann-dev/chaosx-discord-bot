@@ -194,6 +194,9 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
     (`usage_totals.note_dislike`, from the panel button and the reaction).
   - Corrections go through `/admin jobs action:corrections`, which turns them into doc fixes.
   - `collect_gaps` stays for the owner's offline `scripts/feedback_report.py`.
+- `knowledge_gaps` is retired too. It opened a "gap" when three 👎 shared a topic word, but it ignored reactions,
+  never counted distinct members, and nothing ever resolved a gap. A 👎 now reaches the records as a failure; the
+  table stays in old databases and nothing reads it.
 - The routine is gone from the schedule. Its registry row stays, off and marked RETIRED, so `/admin automation`
   still explains it.
 

@@ -3,7 +3,7 @@
 import asyncio
 import sqlite3
 
-from chaosx_bot import knowledge_gaps, member_memory, moderation_cases
+from chaosx_bot import member_memory, moderation_cases
 
 PROFILE = """User profile for Holly (memory about this community member):
 **Preferences**
@@ -58,18 +58,6 @@ def test_forget_removes_profile_and_facts(tmp_path):
     assert removed >= 3
     assert member_memory.durable_facts(db, 7) == []
     assert conn.execute("SELECT COUNT(*) FROM user_profiles").fetchone()[0] == 0
-
-
-def test_three_dislikes_open_one_gap(tmp_path):
-    db = tmp_path / "k.db"
-    assert knowledge_gaps.record_dislike(db, question="how does the chaos meter work?") is None
-    assert knowledge_gaps.record_dislike(db, question="where is the chaos meter configured?") is None
-    fired = knowledge_gaps.record_dislike(db, question="chaos meter thresholds again?")
-    assert fired and fired["topic"] == "meter"
-    gaps = knowledge_gaps.open_gaps(db)
-    assert gaps and gaps[0][0] == "meter" and gaps[0][1] >= 3
-    assert knowledge_gaps.resolve(db, "meter") is True
-    assert all(topic != "meter" for topic, _count, _sample in knowledge_gaps.open_gaps(db))
 
 
 class FakeMsg:
