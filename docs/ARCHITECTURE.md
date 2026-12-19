@@ -125,3 +125,21 @@ These are behavioural contracts, not cosmetic preferences; each has tests.
 - **Switches.** `CHAOSX_SHARE_USAGE_DATA` (default on, D-397) is written as the library's `share_usage_data`; off
   stops counting, deletes the unsent counts and empties the outbox. `/usage-data` shows the privacy note; `action:opt-out`
   removes the member's unsent questions and keeps future ones out, `action:opt-in` undoes it.
+
+## Auto-filed member issues, raised to the ecosystem's standard (D-396; 2026-12-19)
+
+The behaviour of 29 November stays: a real member problem in #help-center becomes an issue in the right repository,
+after a strict triage (bugs and crashes, confidence 0.8, known answers excluded). What changed is its quality:
+
+- **Evidence is scrubbed** with the shared privacy patterns (`vendor/usage_record.py`) before it is public text: home
+  folder names, emails, mentions, Discord ids and token-shaped strings are replaced (`auto_issues.scrub_evidence`).
+  A token or email the scrub cannot make safe stops the filing (`auto issue refused` audit row).
+- **A real duplicate search.** GitHub's own search runs first, with the error codes as exact phrases and then the key
+  words, over open and closed issues of any age (`issue_duplicates.search_github_issues`, the kit reporter's order).
+  The similarity scan of the newest 500 issues runs too. If either lookup fails, nothing is filed.
+- **What a duplicate does.** Open: the new evidence is added as a comment and the member follows the issue
+  (`discord_issue_followers`). Closed as fixed: a new issue is filed as a possible regression of it. Closed for
+  another reason: the member gets the link and nothing is filed.
+- **The loop closes on the member.** The three-hourly follow-up DMs the reporter and every follower once when the
+  issue is closed as completed, says it was closed as fixed (not that it is fixed in their version), and asks them to
+  say so if it still happens, which re-enters triage as a regression.

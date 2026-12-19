@@ -71,6 +71,16 @@ CREATE TABLE IF NOT EXISTS discord_issues (
     notify_status TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_discord_issues_repo_number ON discord_issues(repo, number);
+CREATE TABLE IF NOT EXISTS discord_issue_followers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    reporter_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL DEFAULT '',
+    notified_at TEXT NOT NULL DEFAULT '',
+    UNIQUE(repo, number, reporter_id)
+);
 """
 
 
@@ -604,6 +614,50 @@ def record_issue(
         conn.close()
 
 
+def follow_issue(db_path: str | Path, *, url_text: str, title: str, project_key: str, reporter_id: int | str,
+        channel_id: int | str | None) -> bool:
+    """A member who hit an already-tracked problem follows its issue and hears when it is fixed, like its reporter.
+    The issue is tracked too when Discord did not file it. Returns True when the member was added."""
+    parsed = parse_issue_url(url_text)
+    if not parsed:
+        return False
+    repo, number, url = parsed
+    record_issue(db_path, url_text=url, title=title, project_key=project_key, reporter_id="", channel_id=channel_id,
+        source="auto")
+    conn = connect(db_path)
+    try:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO discord_issue_followers (created_at, repo, number, reporter_id, channel_id)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (_iso(), repo, number, str(reporter_id), str(channel_id or "")),
+        )
+        conn.commit()
+        return bool(cursor.rowcount)
+    finally:
+        conn.close()
+
+
+def issue_followers(db_path: str | Path, repo: str, number: int) -> list[tuple[int, str]]:
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT id, reporter_id FROM discord_issue_followers WHERE repo = ? AND number = ? AND notified_at = ''",
+            (repo, int(number)),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [(int(row[0]), str(row[1])) for row in rows]
+
+
+def mark_follower_notified(db_path: str | Path, follower_id: int) -> None:
+    conn = connect(db_path)
+    try:
+        conn.execute("UPDATE discord_issue_followers SET notified_at = ? WHERE id = ?", (_iso(), int(follower_id)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 _ISSUE_KEYS = ("id", "repo", "number", "url", "title", "project_key", "reporter_id", "channel_id", "source", "state",
                "state_reason", "checked_at", "notified_at")
 
@@ -651,7 +705,8 @@ def mark_issue_notified(db_path: str | Path, issue_id: int, *, status: str) -> N
 
 
 def fixed_dm_text(*, title: str, project_name: str, url: str) -> str:
-    return f'Your report "{display_title(title)}" for {project_name} was fixed: {url}'
+    return (f'The problem you reported, "{display_title(title)}" for {project_name}, was closed as fixed: {url}. '
+        "If it still happens with the newest version, say so in #help-center.")
 
 
 def classify_issue_state(state: str, state_reason: str) -> str:
@@ -743,13 +798,18 @@ async def run_issue_followup(
         summary.fixed += 1
         await asyncio.to_thread(update_issue_state, db_path, int(issue["id"]), state="fixed",
                                 state_reason=state.get("state_reason", ""), closed_at=state.get("closed_at", ""))
+        project = projects.BY_KEY.get(str(issue.get("project_key") or ""))
+        project_name = project.name if project else str(issue["repo"])
+        text = fixed_dm_text(title=str(issue.get("title") or ""), project_name=project_name, url=str(issue["url"]))
+        # Members who hit the same problem later follow the issue (follow_issue) and are told too, once each.
+        for follower_id, follower in await asyncio.to_thread(issue_followers, db_path, str(issue["repo"]), int(issue["number"])):
+            if follower.isdigit() and await send_dm(int(follower), text) in {"sent", "closed"}:
+                summary.dm_sent += 1
+                await asyncio.to_thread(mark_follower_notified, db_path, follower_id)
         reporter = int(str(issue.get("reporter_id") or "0") or 0)
         if not reporter:
             await asyncio.to_thread(mark_issue_notified, db_path, int(issue["id"]), status="no_reporter")
             continue
-        project = projects.BY_KEY.get(str(issue.get("project_key") or ""))
-        project_name = project.name if project else str(issue["repo"])
-        text = fixed_dm_text(title=str(issue.get("title") or ""), project_name=project_name, url=str(issue["url"]))
         outcome = await send_dm(reporter, text)
         if outcome == "sent":
             summary.dm_sent += 1

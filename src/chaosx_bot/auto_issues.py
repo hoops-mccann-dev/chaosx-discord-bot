@@ -134,3 +134,92 @@ class AutoIssueLimiter:
         now = time.time() if now is None else now
         self.filed_times.append(now)
         self.member_last[int(member_id)] = now
+
+
+# --- Raised to the ecosystem's standard (D-396, 2026-12-19) ---------------------------------------------------------
+# Evidence is scrubbed with the shared privacy patterns (vendor/usage_record.py) before it becomes public text; the
+# duplicate search asks GitHub with the error codes and key words first (as the kit's report_fault.py does), over open
+# and closed issues; an open duplicate gets the new evidence as a comment and the member follows it; a duplicate that
+# was closed as fixed is filed as a possible regression instead of being called "known".
+
+EVIDENCE_FIELDS = ("summary", "steps", "expected", "actual", "error", "environment")
+ERROR_CODE = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+){1,}\b")
+_HOME_DIR = re.compile(r"(?i)\b([A-Z]:[\\/](?:Users|Documents and Settings)[\\/])[^\\/\s\"']+|(/(?:home|Users)/)[^/\s\"']+")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_MENTION = re.compile(r"<@[!&]?\d+>|<#\d+>")
+_SNOWFLAKE = re.compile(r"(?<!\d)\d{17,20}(?!\d)")
+_SEARCH_STOP = {
+    "the", "and", "that", "this", "with", "from", "when", "into", "what", "which", "would", "should", "could", "there",
+    "their", "were", "have", "been", "does", "only", "then", "than", "also", "still", "after", "before", "error",
+    "fails", "failed", "crash", "crashes", "issue", "problem", "works", "working",
+}
+
+
+def scrub_text(text: str) -> str:
+    from .vendor import usage_record
+
+    tokens = dict(usage_record.NOTE_PATTERNS)["a token-shaped string"]
+    text = _HOME_DIR.sub(lambda m: (m.group(1) or m.group(2)) + "<user>", text or "")
+    text = _EMAIL.sub("<email>", text)
+    text = _MENTION.sub("<member>", text)
+    text = _SNOWFLAKE.sub("<id>", text)
+    return tokens.sub("<redacted>", text)
+
+
+def scrub_evidence(data: dict[str, Any]) -> dict[str, Any]:
+    """The triage result with its member-derived fields scrubbed of home folders, emails, mentions, ids and tokens."""
+    clean = dict(data)
+    for key in (*EVIDENCE_FIELDS, "title"):
+        if clean.get(key):
+            clean[key] = scrub_text(str(clean[key]))
+    return clean
+
+
+def privacy_left(data: dict[str, Any]) -> list[str]:
+    """What the shared filter still finds in the scrubbed evidence that must never be public: tokens and emails."""
+    from .vendor import usage_record
+
+    text = "\n".join(str(data.get(key) or "") for key in (*EVIDENCE_FIELDS, "title"))
+    found = [reason for reason, pattern in usage_record.NOTE_PATTERNS
+        if reason in {"a token-shaped string", "an email address"} and pattern.search(text)]
+    return found
+
+
+def search_terms(data: dict[str, Any]) -> list[str]:
+    """Error codes first, then the few longest distinctive words of what happened (the kit reporter's order)."""
+    text = " ".join(str(data.get(key) or "") for key in ("error", "actual", "summary"))
+    codes = list(dict.fromkeys(ERROR_CODE.findall(text)))
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9_]{4,}", " ".join(str(data.get(k) or "") for k in ("actual", "title")))
+        if w.lower() not in _SEARCH_STOP and w not in codes]
+    ranked = sorted(dict.fromkeys(words), key=lambda w: (-len(w), w))[:3]
+    return codes[:2] + ranked
+
+
+def search_queries(data: dict[str, Any]) -> list[str]:
+    terms = search_terms(data)
+    codes = [t for t in terms if ERROR_CODE.fullmatch(t)]
+    queries = [f'"{code}"' for code in codes]
+    words = [t for t in terms if t not in codes]
+    if words:
+        queries.append(" ".join(words))
+    return queries
+
+
+def duplicate_action(candidate: Any) -> str:
+    """``comment`` on an open duplicate, ``regression`` when it was closed as fixed, ``declined`` when it was closed
+    for another reason (not planned, duplicate of something else)."""
+    state = str(getattr(candidate, "state", "") or "").upper()
+    reason = str(getattr(candidate, "state_reason", "") or "").upper()
+    if state != "CLOSED":
+        return "comment"
+    return "regression" if reason in {"COMPLETED", ""} else "declined"
+
+
+def duplicate_comment(data: dict[str, Any], *, channel_name: str) -> str:
+    parts = ["Seen again in a support conversation on the Chaos Redux Discord (#" + channel_name + ")."]
+    for key, heading in (("summary", "What happens"), ("actual", "Actual"), ("error", "Error output"), ("environment", "Environment")):
+        value = str(data.get(key) or "").strip()
+        if value:
+            parts.append(f"**{heading}**\n" + (f"```text\n{value[:2000]}\n```" if key == "error" else value))
+    parts.append("Added automatically by ChaosX after a strict triage; the member is told when this issue is closed.")
+    return "\n\n".join(parts)
