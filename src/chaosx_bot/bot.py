@@ -2392,6 +2392,8 @@ class ChaosXBot(discord.Client):
                 )
             except Exception as exc:  # noqa: BLE001 - fault recording is optional and must not stop the bot
                 print(f"ChaosX tool-fault recording off: {type(exc).__name__}", flush=True)
+        # The commit this process runs, read once now: a later pull changes the checkout, not the running code.
+        self.running_commit = self_update.running_commit()
         self.usage_totals: usage_totals.UsageTotals | None = None
         try:
             self.usage_totals = usage_totals.UsageTotals(
@@ -3298,11 +3300,12 @@ class ChaosXBot(discord.Client):
         self._self_update_report_task = asyncio.create_task(self._report_self_update(), name="chaosx-self-update-report")
 
     async def _report_self_update(self) -> None:
-        """After a restart that `/admin jobs action:update-apply|update-rollback` asked for: DM the owner once."""
+        """After a restart: DM the owner once, for an update this bot made or a build that arrived another way."""
         try:
             await self.wait_until_ready()
             text = await self_update.after_restart_text(
-                self_update.run, db_path=self.settings.db_path, sync_status=getattr(self, "command_sync_status", "unknown")
+                self_update.run, db_path=self.settings.db_path, sync_status=getattr(self, "command_sync_status", "unknown"),
+                running=self.running_commit,
             )
             if not text:
                 return
@@ -12630,12 +12633,13 @@ async def admin_update_text(
     root = root or self_update.REPO_ROOT
     vault = Path(settings.obsidian_vault_path) if getattr(settings, "obsidian_vault_path", None) else None
     vault = vault if vault is not None and vault.is_dir() else None
+    running = str(getattr(bot, "running_commit", "") or "")
     if verb == "update":
-        p = await self_update.plan(runner, repo=settings.self_update_repo, root=root, vault=vault)
+        p = await self_update.plan(runner, repo=settings.self_update_repo, root=root, vault=vault, running=running)
         return self_update.plan_text(p), f"plan {p.head[:7]}->{p.target[:7]} ci={p.ci}", False
     if verb == "update-apply":
         restart, text = await self_update.apply(runner, repo=settings.self_update_repo, db_path=settings.db_path,
-            root=root, vault=vault)
+            root=root, vault=vault, running=running)
         return text, f"apply restart={restart}", restart
     restart, text = await self_update.rollback(runner, db_path=settings.db_path, root=root)
     return text, f"rollback restart={restart}", restart
@@ -14697,6 +14701,7 @@ def register_commands(bot: ChaosXBot) -> None:
         guilds = ", ".join(f"{g.name}({g.id})" for g in bot.guilds) or "none"
         text = (
             "ChaosX online.\n"
+            f"{self_update.build_line(bot.running_commit, self_update.running_commit())}\n"
             f"Description: `{BOT_DESCRIPTION}`\n"
             f"Owner: `{settings.owner_id}`\n"
             f"Allowed guild: `{settings.allowed_guild_id or 'not locked'}`\n"

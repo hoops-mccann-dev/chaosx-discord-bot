@@ -221,5 +221,13 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
   - `action:update-rollback` goes back to the recorded previous commit (`git reset --keep`, which refuses rather
     than lose local changes) and restarts the same way.
 - **Code.** `self_update.py`; the host commands go through an injected runner, so the tests use a fake git, gh and uv.
+- **Which commit runs.** The process reads `HEAD` once at start (`running_commit`). `/admin health` shows it on
+  its second line, and says when the checkout was moved without a restart. `action:update` says the same, and
+  `update-apply` then restarts onto the checkout.
+- **One owner for pull and restart.** The server's operator agent does not `git pull` or restart the unit by hand.
+  When asked to deploy, it runs the same path from a shell: `python -m chaosx_bot.self_update plan|apply|rollback`,
+  with the same refusals, rollback record and safe restart. Every start compares the running commit with the last
+  one this path deployed. A build that arrived another way is reported to the owner once by DM, and
+  `update-rollback` can still undo it.
 - **Host needs.** The checkout's `origin` must fetch without a prompt, `gh` must be signed in (it already is, for
   issues), and `uv` must be on the path or in `~/.local/bin`.

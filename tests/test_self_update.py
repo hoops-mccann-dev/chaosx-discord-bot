@@ -152,3 +152,43 @@ def test_update_path_is_owner_only_and_restarts_through_the_safe_restart():
     jobs = source[source.index("async def admin_jobs("):]
     jobs = jobs[: jobs.index("bot.tree.add_command")]
     assert "run_owner_op(bot, interaction" in jobs and "schedule_chaosx_restart(interaction.id)" in jobs
+
+
+def test_health_line_names_the_running_build_and_a_checkout_moved_without_restart():
+    assert self_update.build_line(OLD) == "Running build: `aaaaaaa`."
+    assert "checkout is at `bbbbbbb`: it was moved without a restart" in self_update.build_line(OLD, NEW)
+    assert "unknown" in self_update.build_line("")
+
+
+async def test_checkout_pulled_by_someone_else_is_shown_and_apply_restarts_onto_it(tmp_path: Path):
+    host = FakeHost()
+    host.head = NEW  # the operator agent pulled, but did not restart: the process still runs OLD
+    bot = _bot(tmp_path)
+    bot.running_commit = OLD
+    text, _audit, restart = await admin_update_text(bot, "update", runner=host, root=ROOT)
+    assert "The process runs `aaaaaaa`, but the checkout is at `bbbbbbb`" in text and restart is False
+    text, _audit, restart = await admin_update_text(bot, "update-apply", runner=host, root=ROOT)
+    assert restart is True and "Restarting onto `bbbbbbb`" in text
+    assert not host.ran("merge", "--ff-only")
+    assert self_update.read_state(self_update.state_path(bot.settings.db_path))["previous"] == OLD
+
+
+async def test_a_build_that_did_not_come_through_update_is_reported_once(tmp_path: Path):
+    host = FakeHost()
+    db = tmp_path / "chaosx.db"
+    first = await self_update.after_restart_text(host, db_path=db, sync_status="passed", root=ROOT, running=OLD)
+    assert first == ""  # the first start only records the baseline
+    again = await self_update.after_restart_text(host, db_path=db, sync_status="passed", root=ROOT, running=OLD)
+    assert again == ""
+    outside = await self_update.after_restart_text(host, db_path=db, sync_status="passed", root=ROOT, running=NEW)
+    assert "started on `bbbbbbb`, which did not come through `/admin jobs action:update`" in outside
+    assert "goes back to `aaaaaaa`" in outside
+    assert await self_update.after_restart_text(host, db_path=db, sync_status="passed", root=ROOT, running=NEW) == ""
+    host.head = NEW  # the outside deploy moved the checkout
+    restart, text = await self_update.rollback(host, db_path=db, root=ROOT)
+    assert restart is True and host.head == OLD  # rollback works after an outside deploy too
+
+
+def test_the_operator_agent_has_the_same_path_from_a_shell():
+    source = Path(self_update.__file__).read_text(encoding="utf-8")
+    assert 'choices=("plan", "apply", "rollback")' in source and "schedule_chaosx_restart" in source
