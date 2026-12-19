@@ -377,7 +377,7 @@ from . import answer_panel
 from . import banter_budget
 from . import engagement
 from . import bot_spam_banter, chat_gate, knowledge_gaps, member_memory, moderation_cases, moderation_guard, output_guard
-from . import correction_fixes, idea_issues, tool_faults, tooling_sync, usage_totals
+from . import correction_fixes, idea_issues, self_update, tool_faults, tooling_sync, usage_totals
 from . import server_map, sticky, tool_releases
 from . import server_live
 from . import owner_ops
@@ -2310,6 +2310,7 @@ Use this only for private owner tools. If you are unsure, use `/admin ask` and w
 - `/admin scan-history [limit:<n>]` — owner-only backfill: reads all readable channel/thread history in the server, captures it into conversation memory, and force-builds user profiles in the background (deduped, so it is safe to rerun). Results are posted to the command channel when finished.
 - `/admin jobs [action:cancel job:<name>]` — the bot's loops, automations, routine posts, the knowledge-refresh timer/units and running MCP/rebuild processes. `cancel` stops only what is safe to stop (refresh, reindex, history backfill, playtest synthesis).
 - `/admin jobs action:faults` (then `action:fault-draft|fault-file|fault-dismiss job:<n>`) — HOI4 Agent Tools fault signatures (tool, version, call, error codes; never member input). `draft` runs the kit's fault reporter (duplicate search, privacy filter); `file` files it upstream now; `dismiss` keeps it from being filed. Tool faults seen on 3 separate days are filed automatically, at most 3 a day, and you get a DM with each link.
+- `/admin jobs action:update` — deploy from Discord: shows the commits between the running build and `origin/main` with main's CI status. `action:update-apply` refuses unless CI is green, the checkout is clean and main fast-forwards; it then fast-forwards the bot (and the vault when its plugin changed), runs `uv sync` only when the lock changed, restarts, and DMs you the running commit and whether the command sync passed. `action:update-rollback` goes back to the commit before the last update.
 - `/admin jobs action:corrections` (then `action:correction-fix job:"<n> [project-key] <the fix in your words>"` or `action:correction-dismiss job:<n>`) — corrections members gave ChaosX. `fix` files a doc issue in that project's repository with only your words; the member hears back when it is closed as completed.
 - `/admin permissions-audit` — Discord roles with Administrator/Manage Server/Roles/Channels/Ban/Kick/Mention Everyone, channels whose @everyone overwrites allow those, and whether the bot's role sits above the roles it manages. Use after invite/role/permission changes.
 
@@ -3274,17 +3275,41 @@ class ChaosXBot(discord.Client):
         await self.update_application_description()
         register_commands(self)
         print(f"[commands] tree has {len(self.tree.get_commands())}: {sorted(c.name for c in self.tree.get_commands())}", flush=True)
-        if self.settings.command_guild_id:
-            guild = discord.Object(id=self.settings.command_guild_id)
-            self.tree.copy_global_to(guild=guild)
-            await self.tree.sync(guild=guild)
-            # Avoid duplicate slash commands: during initial setup we briefly
-            # synced globals, so clear global commands once guild-scoped commands
-            # are registered. ChaosX is intended to live only in the configured guild.
-            self.tree.clear_commands(guild=None)
-            await self.tree.sync(guild=None)
-        else:
-            await self.tree.sync()
+        self.command_sync_status = "not run"
+        try:
+            if self.settings.command_guild_id:
+                guild = discord.Object(id=self.settings.command_guild_id)
+                self.tree.copy_global_to(guild=guild)
+                await self.tree.sync(guild=guild)
+                # Avoid duplicate slash commands: during initial setup we briefly
+                # synced globals, so clear global commands once guild-scoped commands
+                # are registered. ChaosX is intended to live only in the configured guild.
+                self.tree.clear_commands(guild=None)
+                await self.tree.sync(guild=None)
+            else:
+                await self.tree.sync()
+            self.command_sync_status = "passed"
+        except Exception as exc:
+            # Stay up with the commands Discord already has; the owner hears about it after an update.
+            self.command_sync_status = f"FAILED ({type(exc).__name__}: {str(exc)[:160]})"
+            print(f"[commands] sync failed: {type(exc).__name__}: {exc}", flush=True)
+        self._self_update_report_task = asyncio.create_task(self._report_self_update(), name="chaosx-self-update-report")
+
+    async def _report_self_update(self) -> None:
+        """After a restart that `/admin jobs action:update-apply|update-rollback` asked for: DM the owner once."""
+        try:
+            await self.wait_until_ready()
+            text = await self_update.after_restart_text(
+                self_update.run, db_path=self.settings.db_path, sync_status=getattr(self, "command_sync_status", "unknown")
+            )
+            if not text:
+                return
+            print(f"[update] {text}", flush=True)
+            channel = await self._owner_dm_channel()
+            if channel is not None:
+                await channel.send(text, allowed_mentions=safe_allowed_mentions())
+        except Exception as exc:
+            print(f"[update] report failed: {type(exc).__name__}", flush=True)
 
     def _install_custom_emoji(self) -> None:
         """Resolve the server emoji from every guild in cache, and say so in the log."""
@@ -12594,6 +12619,26 @@ def fault_report_state_dir(settings: Settings) -> Path:
     return settings.fault_report_state_dir or (Path(settings.db_path).resolve().parent / "fault-reports")
 
 
+async def admin_update_text(
+    bot: "ChaosXBot", verb: str, *, runner: self_update.Runner | None = None, root: Path | None = None
+) -> tuple[str, str, bool]:
+    """The owner-only update path. Only reachable through `run_owner_op`. Returns (text, audit, restart needed)."""
+    settings = bot.settings
+    runner = runner or self_update.run
+    root = root or self_update.REPO_ROOT
+    vault = Path(settings.obsidian_vault_path) if getattr(settings, "obsidian_vault_path", None) else None
+    vault = vault if vault is not None and vault.is_dir() else None
+    if verb == "update":
+        p = await self_update.plan(runner, repo=settings.self_update_repo, root=root, vault=vault)
+        return self_update.plan_text(p), f"plan {p.head[:7]}->{p.target[:7]} ci={p.ci}", False
+    if verb == "update-apply":
+        restart, text = await self_update.apply(runner, repo=settings.self_update_repo, db_path=settings.db_path,
+            root=root, vault=vault)
+        return text, f"apply restart={restart}", restart
+    restart, text = await self_update.rollback(runner, db_path=settings.db_path, root=root)
+    return text, f"rollback restart={restart}", restart
+
+
 async def admin_corrections_text(bot: "ChaosXBot", verb: str, job: str) -> tuple[str, str]:
     """The owner-only correction path (system 4). Only reachable through `run_owner_op`, which checks the owner."""
     db_path = bot.settings.db_path
@@ -15528,12 +15573,19 @@ def register_commands(bot: ChaosXBot) -> None:
 
     @admin.command(name="jobs", description="List background jobs/timers; cancel the ones that are safe to stop.")
     @app_commands.describe(
-        action="list, cancel, faults, fault-draft|file|dismiss, corrections, correction-fix|dismiss",
+        action="list, cancel, update, update-apply|rollback, faults, fault-*, corrections, correction-*",
         job="Job to cancel; a fault number; or \"<correction n> [project] <the fix in your words>\"",
     )
     async def admin_jobs(interaction: discord.Interaction, action: str = "list", job: str = "") -> None:
+        restart: list[bool] = []
+
         async def work() -> tuple[str, str]:
             verb = (action or "list").strip().lower()
+            if verb in {"update", "update-apply", "update-rollback"}:
+                # Deploy from Discord (self_update): no server login. Under jobs because /admin is at 25 subcommands.
+                text, summary, needs_restart = await admin_update_text(bot, verb)
+                restart.append(needs_restart)
+                return text, summary
             if verb == "corrections" or verb.startswith("correction-"):
                 # Written corrections -> owner-worded doc fixes in the source repository (system 4). Here for the
                 # same reason as the faults: /admin is at Discord's limit of 25 subcommands.
@@ -15557,6 +15609,15 @@ def register_commands(bot: ChaosXBot) -> None:
             return owner_ops.format_jobs(snapshot), f"list: {sum(not d for _n, d in snapshot.tasks)} tasks"
 
         await run_owner_op(bot, interaction, command_name="admin jobs", work=work)
+        if any(restart):  # after the reply is out: the existing safe restart
+            try:
+                await schedule_chaosx_restart(interaction.id)
+            except Exception as exc:
+                print(f"[update] restart could not be scheduled: {type(exc).__name__}: {exc}", flush=True)
+                await interaction.followup.send(
+                    "The checkout was updated but the restart could not be scheduled. Run `/admin restart`.",
+                    ephemeral=True, allowed_mentions=safe_allowed_mentions(),
+                )
 
     for group in (playtest, admin):
         bot.tree.add_command(group)
