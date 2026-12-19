@@ -26,8 +26,11 @@ def _first_existing(*candidates: str) -> Path | None:
     """
     for candidate in candidates:
         path = Path(candidate).expanduser()
-        if path.exists():
-            return path
+        try:
+            if path.exists():
+                return path
+        except OSError:  # a CI runner's /home/ubuntu exists but is not readable
+            continue
     return None
 
 
