@@ -186,6 +186,7 @@ class FaultRecorder:
     def __init__(self, store: FaultStore, *, version: str) -> None:
         self.store = store
         self.version = version
+        set_version(version)
 
     def payload(self, call: str, payload: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
@@ -201,6 +202,44 @@ class FaultRecorder:
 
 
 _recorder: FaultRecorder | None = None
+_version = "unknown"
+
+
+def set_version(version: str) -> None:
+    global _version
+    _version = version or "unknown"
+
+
+def describe(signature: FaultSignature) -> str:
+    """One line for logs and audit rows: ``hoi4-agent-tools 4.12.0 hoi4.focus_render error LAYOUT_CRASH``."""
+    return " ".join([signature.tool, signature.version, signature.call, signature.status, ",".join(signature.codes) or "-"])
+
+
+def payload_signature(call: str, payload: dict[str, Any]) -> FaultSignature | None:
+    """The signature of a failed result for the error and the audit row. Public Agent Tools calls are the ones the
+    recorder stores; a private plugin call (``chaosx.*``) is described the same way but never stored."""
+    if PUBLIC_CALL.fullmatch(call or ""):
+        return signature_from_payload(call, payload, version=_version)
+    if not re.fullmatch(r"chaosx\.[a-z][a-z0-9_]{1,63}", call or ""):
+        return None
+    shaped = signature_from_payload("hoi4.plugin", payload, version=_version)
+    return FaultSignature("chaosx-plugin", _version, call, shaped.status, shaped.codes) if shaped else None
+
+
+def fault_summary(exc: BaseException) -> str:
+    """What an audit row stores for a failed visual or lookup: the fault signature found in the exception chain,
+    else the exception class names. Never the exception's message, which may carry a member's input."""
+    names: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(names) < 6:
+        seen.add(id(current))
+        signature = getattr(current, "fault_signature", None)
+        if isinstance(signature, FaultSignature):
+            return describe(signature)
+        names.append(type(current).__name__)
+        current = current.__cause__ or current.__context__
+    return " <- ".join(names)
 
 
 def install(recorder: FaultRecorder | None) -> None:

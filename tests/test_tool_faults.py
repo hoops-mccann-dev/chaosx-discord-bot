@@ -245,3 +245,35 @@ def test_faults_path_is_owner_only_and_nothing_public_reaches_it():
     callers = [line for line in source.splitlines() if "admin_faults_text(" in line and "def admin_faults_text" not in line]
     assert len(callers) == 1  # only the owner command calls it
     assert source.count("tool_faults.run_reporter") == 1
+
+
+async def test_choke_point_keeps_codes_in_the_error_and_the_audit_summary(store):
+    from chaosx_bot.event_visuals import EventVisualError
+
+    server = FakeToolServer({
+        "hoi4.event_render": {"status": "blocked", "code": "GRAPH_TOO_LARGE", "blockers": [{"code": "NODE_LIMIT", "message": MEMBER_TEXT}]},
+        "chaosx.visual_revision": {"status": "error", "code": "PLUGIN_BROKEN"},
+    })
+    with pytest.raises(FocusTreeError) as caught:
+        _structured_content(await recorded_call(server, "hoi4.event_render", {"selector": MEMBER_TEXT}))
+    assert "hoi4.event_render blocked GRAPH_TOO_LARGE,NODE_LIMIT" in str(caught.value)
+    try:
+        raise EventVisualError("Event chain render failed") from caught.value
+    except EventVisualError as wrapped:
+        summary = tool_faults.fault_summary(wrapped)
+    assert summary == "hoi4-agent-tools 4.12.0 hoi4.event_render blocked GRAPH_TOO_LARGE,NODE_LIMIT"
+    assert "Holly" not in summary and MEMBER_ID not in summary
+
+    with pytest.raises(FocusTreeError) as private:
+        _structured_content(await recorded_call(server, "chaosx.visual_revision", {}))
+    assert tool_faults.fault_summary(private.value).startswith("chaosx-plugin 4.12.0 chaosx.visual_revision error PLUGIN_BROKEN")
+    assert [row["call"] for row in store.rows()] == ["hoi4.event_render"]  # the plugin is described, never stored
+
+
+async def test_raised_failure_summary_names_the_call_not_the_message(store):
+    server = FakeToolServer({"hoi4.reference_read": RuntimeError(MEMBER_TEXT)})
+    with pytest.raises(RuntimeError) as caught:
+        await recorded_call(server, "hoi4.reference_read", {"id": MEMBER_TEXT})
+    summary = tool_faults.fault_summary(caught.value)
+    assert summary == "hoi4-agent-tools 4.12.0 hoi4.reference_read exception EXCEPTION_RuntimeError"
+    assert tool_faults.fault_summary(ValueError(MEMBER_TEXT)) == "ValueError"

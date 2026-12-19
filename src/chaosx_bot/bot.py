@@ -10877,7 +10877,7 @@ async def send_focus_tree_graphs(
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="focus tree render error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         return
 
@@ -10957,7 +10957,7 @@ async def send_related_event_visuals(bot: ChaosXBot, interaction: discord.Intera
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="related event visuals error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         return
     if visuals.chain is not None:
@@ -11028,7 +11028,7 @@ async def send_event_chain_lookup(bot: ChaosXBot, interaction: discord.Interacti
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="event chain render error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         await interaction.followup.send("Event-chain graphs are unavailable right now.", ephemeral=False, allowed_mentions=safe_allowed_mentions())
         return
@@ -11125,7 +11125,7 @@ async def send_tech_lookup(
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="tech tree render error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         await interaction.followup.send(
             "Technology renders are unavailable right now.",
@@ -11188,7 +11188,7 @@ async def send_docs_lookup(bot: ChaosXBot, interaction: discord.Interaction, que
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="docs lookup error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         await interaction.followup.send(
             "Documentation search is unavailable right now.",
@@ -11243,7 +11243,7 @@ async def send_scripted_gui_lookup(bot: ChaosXBot, interaction: discord.Interact
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="scripted gui render error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         await interaction.followup.send("Scripted-GUI previews are unavailable right now.", ephemeral=False, allowed_mentions=safe_allowed_mentions())
         return
@@ -11313,7 +11313,7 @@ async def send_ui_preview_lookup(bot: ChaosXBot, interaction: discord.Interactio
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="ui preview render error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         await interaction.followup.send("Interface previews are unavailable right now.", ephemeral=False, allowed_mentions=safe_allowed_mentions())
         return

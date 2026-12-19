@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import base64
 import io
 import json
@@ -927,6 +928,14 @@ async def recorded_call(session: ClientSession, name: str, arguments: dict[str, 
         result = await session.call_tool(name, arguments)
     except Exception as exc:
         tool_faults.record_exception(name, exc)
+        with contextlib.suppress(Exception):
+            exc.fault_signature = tool_faults.FaultSignature(  # type: ignore[attr-defined]
+                tool_faults.TOOL_NAME if name.startswith("hoi4.") else "chaosx-plugin",
+                tool_faults._version,
+                name,
+                "exception",
+                (f"EXCEPTION_{type(exc).__name__}",),
+            )
         raise
     return _NamedResult(result, name)
 
@@ -936,7 +945,13 @@ def _structured_content(result: Any) -> dict[str, Any]:
     tool_faults.record_payload(getattr(result, "call", ""), payload)
     structured = payload.get("structuredContent")
     if payload.get("isError") or not isinstance(structured, dict) or structured.get("status") != "ok":
-        raise FocusTreeError("MCP tool call failed")
+        call = getattr(result, "call", "")
+        signature = tool_faults.payload_signature(call, payload) if call else None
+        error = FocusTreeError(
+            f"MCP tool call failed: {tool_faults.describe(signature)}" if signature else "MCP tool call failed"
+        )
+        error.fault_signature = signature  # type: ignore[attr-defined]
+        raise error
     return structured
 
 
