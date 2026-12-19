@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import base64
 import io
 import json
@@ -24,6 +25,7 @@ from mcp.client.stdio import stdio_client
 from PIL import Image
 from pydantic import AnyUrl
 
+from . import tool_faults
 from .config import Settings
 from .visual_cache import VisualArtifactCache, mcp_launcher_fingerprint
 
@@ -75,7 +77,9 @@ class _RefreshableCatalog:
         self._refresh_seconds = refresh_seconds
         self._cond = threading.Condition()
         self._records: list[Any] | None = None
-        self._last_scan = 0.0
+        # -inf, not 0.0: time.monotonic() counts from boot, so on a host up for less than refresh_seconds a 0.0
+        # still looked fresh and invalidate() did nothing (found on a fresh CI runner).
+        self._last_scan = float("-inf")
         self._scanning = False
         if auto_warm:
             threading.Thread(
@@ -110,7 +114,7 @@ class _RefreshableCatalog:
         """Force the next lookup to re-scan (used by tests and admin resets)."""
 
         with self._cond:
-            self._last_scan = 0.0
+            self._last_scan = float("-inf")
             self._cond.notify_all()
 
 
@@ -721,7 +725,7 @@ class FocusTreeMcpClient:
         return mcp_workspace_id(self.settings)
 
     async def _render_one(self, session: ClientSession, workspace_id: str, record: FocusTreeRecord) -> bytes:
-        result = await session.call_tool(
+        result = await recorded_call(session, 
             FOCUS_RASTER_TOOL,
             {
                 "workspaceId": workspace_id,
@@ -759,7 +763,7 @@ class FocusTreeMcpClient:
         tags = record.asset_country_tags
         if not tags:
             return ()
-        result = await session.call_tool(
+        result = await recorded_call(session, 
             COUNTRY_ASSET_TOOL,
             {
                 "workspaceId": workspace_id,
@@ -909,11 +913,47 @@ async def read_resource_bytes(session: ClientSession, uri: str, *, max_bytes: in
     raise FocusTreeError("Too many MCP artifact chunks")
 
 
+class _NamedResult:
+    """A tool result that remembers which call produced it, so a failure can be recorded as a fault signature."""
+
+    def __init__(self, result: Any, call: str) -> None:
+        self.result = result
+        self.call = call
+
+    def model_dump(self, **kwargs: Any) -> Any:
+        return self.result.model_dump(**kwargs)
+
+
+async def recorded_call(session: ClientSession, name: str, arguments: dict[str, Any]) -> Any:
+    """``session.call_tool`` that records a raised failure as a tool-fault signature (never the arguments)."""
+    try:
+        result = await session.call_tool(name, arguments)
+    except Exception as exc:
+        tool_faults.record_exception(name, exc)
+        with contextlib.suppress(Exception):
+            exc.fault_signature = tool_faults.FaultSignature(  # type: ignore[attr-defined]
+                tool_faults.TOOL_NAME if name.startswith("hoi4.") else "chaosx-plugin",
+                tool_faults._version,
+                name,
+                "exception",
+                (f"EXCEPTION_{type(exc).__name__}",),
+            )
+        raise
+    return _NamedResult(result, name)
+
+
 def _structured_content(result: Any) -> dict[str, Any]:
     payload = result.model_dump(by_alias=True)
+    tool_faults.record_payload(getattr(result, "call", ""), payload)
     structured = payload.get("structuredContent")
     if payload.get("isError") or not isinstance(structured, dict) or structured.get("status") != "ok":
-        raise FocusTreeError("MCP tool call failed")
+        call = getattr(result, "call", "")
+        signature = tool_faults.payload_signature(call, payload) if call else None
+        error = FocusTreeError(
+            f"MCP tool call failed: {tool_faults.describe(signature)}" if signature else "MCP tool call failed"
+        )
+        error.fault_signature = signature  # type: ignore[attr-defined]
+        raise error
     return structured
 
 

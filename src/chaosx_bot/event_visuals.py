@@ -24,6 +24,7 @@ from .focus_trees import (
     SharedMcpSession,
     _RefreshableCatalog,
     _structured_content,
+    recorded_call,
     mcp_session,
     mcp_workspace_id,
     read_resource_bytes,
@@ -427,7 +428,7 @@ class EventVisualMcpClient:
             for candidate in folder_candidates:
                 call_args = {**args, **({"folderId": candidate} if candidate else {})}
                 try:
-                    payload = _structured_content(await session.call_tool("hoi4.tech_render", call_args))
+                    payload = _structured_content(await recorded_call(session, "hoi4.tech_render", call_args))
                     break
                 except Exception as exc:
                     failure = exc
@@ -531,7 +532,7 @@ class EventVisualMcpClient:
     ) -> bytes:
         render_nodes = min(240, max(self.settings.event_chain_max_nodes, len(record.event_keys) * 3))
         payload = _structured_content(
-            await session.call_tool(
+            await recorded_call(session, 
                 "hoi4.event_render",
                 {
                     "workspaceId": workspace_id,
@@ -621,7 +622,7 @@ class EventVisualMcpClient:
         requested = {(record.window_name, record.gui_id) for record in records}
         try:
             payload = _structured_content(
-                await session.call_tool(
+                await recorded_call(session, 
                     "chaosx.visual_revision",
                     {
                         "workspaceId": workspace_id,
@@ -710,7 +711,7 @@ class EventVisualMcpClient:
             scripted_gui[gui_id] = True
             visibility[gui_id] = True
         payload = _structured_content(
-            await session.call_tool(
+            await recorded_call(session, 
                 "hoi4.gui_render",
                 {
                     "workspaceId": workspace_id,

@@ -376,7 +376,7 @@ from . import answer_panel
 from . import banter_budget
 from . import engagement
 from . import bot_spam_banter, chat_gate, knowledge_gaps, member_memory, moderation_cases, moderation_guard, output_guard
-from . import tooling_sync
+from . import tool_faults, tooling_sync
 from . import server_map, sticky, tool_releases
 from . import server_live
 from . import owner_ops
@@ -2295,6 +2295,7 @@ Use this only for private owner tools. If you are unsure, use `/admin ask` and w
 - `/admin user-memory [user:<name or ID>] [public:<bool>]` — owner-only viewer for saved per-user memory (profile summarizations only; recent raw messages stay internal). With no user, dumps summaries for every user in the database that has memory saved (users who have never sent messages are skipped, always ephemeral). With a specific user, the optional `public:true` posts the answer as a normal channel message instead of ephemeral; user mentions are clickable so you can open their profile.
 - `/admin scan-history [limit:<n>]` — owner-only backfill: reads all readable channel/thread history in the server, captures it into conversation memory, and force-builds user profiles in the background (deduped, so it is safe to rerun). Results are posted to the command channel when finished.
 - `/admin jobs [action:cancel job:<name>]` — the bot's loops, automations, routine posts, the knowledge-refresh timer/units and running MCP/rebuild processes. `cancel` stops only what is safe to stop (refresh, reindex, history backfill, playtest synthesis).
+- `/admin jobs action:faults` (then `action:fault-draft|fault-file|fault-dismiss job:<n>`) — HOI4 Agent Tools fault signatures (tool, version, call, error codes; never member input). `draft` runs the kit's fault reporter (duplicate search, privacy filter); `file` files it upstream with your confirmation. Never automatic.
 - `/admin permissions-audit` — Discord roles with Administrator/Manage Server/Roles/Channels/Ban/Kick/Mention Everyone, channels whose @everyone overwrites allow those, and whether the bot's role sits above the roles it manages. Use after invite/role/permission changes.
 
 Removed from your command surface: config dumps, rollback drafts, separate Hermes routing, separate server groups, and tiny role-management commands. Use `/admin ask` instead if you ever need that kind of inspection.
@@ -2366,6 +2367,15 @@ class ChaosXBot(discord.Client):
             extra_roots=parse_extra_roots(settings.extra_knowledge_roots),
         )
         self.mcp_session = SharedMcpSession(settings)
+        self.fault_store: tool_faults.FaultStore | None = None
+        if settings.tool_faults_enabled:
+            try:
+                self.fault_store = tool_faults.FaultStore(settings.db_path)
+                tool_faults.install(
+                    tool_faults.FaultRecorder(self.fault_store, version=tool_faults.version_from_args(settings.focus_mcp_args))
+                )
+            except Exception as exc:  # noqa: BLE001 - fault recording is optional and must not stop the bot
+                print(f"ChaosX tool-fault recording off: {type(exc).__name__}", flush=True)
         self.focus_tree_catalog = FocusTreeCatalog(visual_repo)
         self.focus_tree_mcp = FocusTreeMcpClient(settings, self.mcp_session)
         self.event_chain_catalog = EventChainCatalog(visual_repo)
@@ -10867,7 +10877,7 @@ async def send_focus_tree_graphs(
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="focus tree render error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         return
 
@@ -10947,7 +10957,7 @@ async def send_related_event_visuals(bot: ChaosXBot, interaction: discord.Intera
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="related event visuals error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         return
     if visuals.chain is not None:
@@ -11018,7 +11028,7 @@ async def send_event_chain_lookup(bot: ChaosXBot, interaction: discord.Interacti
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="event chain render error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         await interaction.followup.send("Event-chain graphs are unavailable right now.", ephemeral=False, allowed_mentions=safe_allowed_mentions())
         return
@@ -11115,7 +11125,7 @@ async def send_tech_lookup(
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="tech tree render error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         await interaction.followup.send(
             "Technology renders are unavailable right now.",
@@ -11178,7 +11188,7 @@ async def send_docs_lookup(bot: ChaosXBot, interaction: discord.Interaction, que
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="docs lookup error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         await interaction.followup.send(
             "Documentation search is unavailable right now.",
@@ -11233,7 +11243,7 @@ async def send_scripted_gui_lookup(bot: ChaosXBot, interaction: discord.Interact
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="scripted gui render error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         await interaction.followup.send("Scripted-GUI previews are unavailable right now.", ephemeral=False, allowed_mentions=safe_allowed_mentions())
         return
@@ -11303,7 +11313,7 @@ async def send_ui_preview_lookup(bot: ChaosXBot, interaction: discord.Interactio
             guild_id=interaction.guild_id,
             channel_id=interaction.channel_id,
             command="ui preview render error",
-            summary=type(exc.__cause__ or exc).__name__,
+            summary=tool_faults.fault_summary(exc),
         )
         await interaction.followup.send("Interface previews are unavailable right now.", ephemeral=False, allowed_mentions=safe_allowed_mentions())
         return
@@ -12393,6 +12403,60 @@ async def playtest_cancel_text(bot: "ChaosXBot", interaction: discord.Interactio
     lines.extend(f"- {line}" for line in done)
     lines.extend(f"- ⚠️ failed: {line}" for line in failed)
     return "\n".join(lines), "; ".join(done + [f"failed {f}" for f in failed])[:900]
+
+
+async def admin_faults_text(
+    bot: "ChaosXBot",
+    action: str,
+    fault_id: int,
+    *,
+    run: Callable[[list[str]], tuple[int, str]] | None = None,
+    gh_present: bool | None = None,
+) -> tuple[str, str]:
+    """The owner-only fault path. Only reachable through `run_owner_op`, which checks the owner first."""
+    store = getattr(bot, "fault_store", None)
+    if store is None:
+        return "Tool-fault recording is off (`CHAOSX_TOOL_FAULTS_ENABLED`).", "off"
+    verb = (action or "list").strip().lower()
+    if verb in {"", "list"}:
+        rows = store.rows()
+        return tool_faults.format_list(rows), f"list: {len(rows)}"
+    if verb not in {"draft", "file", "dismiss"}:
+        return "Use `action:faults`, or `action:fault-draft|fault-file|fault-dismiss job:<number>`.", f"unsupported {verb[:20]!r}"
+    row = store.get(int(fault_id or 0))
+    if row is None:
+        return f"No fault #{fault_id}. Run `/admin jobs action:faults` to list them.", "unknown fault"
+    if verb == "dismiss":
+        store.set_state(row["id"], "dismissed")
+        return f"Fault #{row['id']} dismissed.", f"dismiss {row['id']}"
+    if row["state"] == "filed":
+        return f"Fault #{row['id']} was already filed: {row['url']}", "already filed"
+    settings = bot.settings
+    reporter = tool_faults.find_reporter(settings.fault_reporter_path, settings.extra_knowledge_roots)
+    if reporter is None:
+        return (
+            "The kit's fault reporter (`.tools/report_fault.py`) is not on this host: set `CHAOSX_FAULT_REPORTER_PATH` "
+            "or pull the kit into a tooling root.",
+            "no reporter",
+        )
+    state_dir = settings.fault_report_state_dir or (Path(settings.db_path).resolve().parent / "fault-reports")
+    mod_root = settings.focus_tree_repo or settings.chaos_redux_repo
+    status, output, url = await asyncio.to_thread(
+        tool_faults.run_reporter,
+        row,
+        reporter=reporter,
+        mod_root=mod_root if mod_root and Path(mod_root).is_dir() else None,
+        state_dir=state_dir,
+        file=verb == "file",
+        run=run,
+        gh_present=gh_present,
+    )
+    if verb == "file" and url:
+        store.set_state(row["id"], "filed", url)
+    elif verb == "draft" and status == 0:
+        store.set_state(row["id"], "drafted")
+    body = output.strip()[:3500] or "(no output)"
+    return f"Fault #{row['id']} `{verb}` (exit {status}):\n```\n{body}\n```", f"{verb} {row['id']} exit {status}"
 
 
 async def run_owner_op(
@@ -15215,10 +15279,19 @@ def register_commands(bot: ChaosXBot) -> None:
         await run_owner_op(bot, interaction, command_name="admin permissions-audit", work=work)
 
     @admin.command(name="jobs", description="List background jobs/timers; cancel the ones that are safe to stop.")
-    @app_commands.describe(action="list (default) or cancel", job="Job to cancel, e.g. refresh, reindex, chaosx-history-backfill")
+    @app_commands.describe(
+        action="list (default), cancel, or faults / fault-draft / fault-file / fault-dismiss",
+        job="Job to cancel, e.g. refresh, reindex, chaosx-history-backfill; or the fault number",
+    )
     async def admin_jobs(interaction: discord.Interaction, action: str = "list", job: str = "") -> None:
         async def work() -> tuple[str, str]:
             verb = (action or "list").strip().lower()
+            if verb == "faults" or verb.startswith("fault-"):
+                # Agent Tools fault signatures (D-394/D-396). Here, not in their own subcommand: /admin is at
+                # Discord's limit of 25 subcommands.
+                fault_verb = "list" if verb == "faults" else verb.removeprefix("fault-")
+                fault_id = int(job) if (job or "").strip().isdigit() else 0
+                return await admin_faults_text(bot, fault_verb, fault_id)
             if verb == "cancel":
                 message = await cancel_job(bot, job)
                 return message, f"cancel {job!r}: {message[:200]}"
