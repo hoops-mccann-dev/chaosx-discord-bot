@@ -183,7 +183,7 @@ class Settings(BaseSettings):
     focus_tree_repo: Path | None = Field(default=None, description="Optional live mod checkout used to discover focus trees; defaults to chaos_redux_repo")
     focus_tree_graphs_enabled: bool = Field(default=True, description="Render public focus-tree graphs through HOI4 Agent Tools MCP")
     focus_mcp_command: str = Field(default="npx", description="Executable used to launch the HOI4 Agent Tools MCP server")
-    focus_mcp_args: str = Field(default="-y hoi4-agent-tools@4.12.0", description="Shell-style arguments for the HOI4 Agent Tools MCP command")
+    focus_mcp_args: str = Field(default="-y hoi4-agent-tools@4.22.3", description="Shell-style arguments for the HOI4 Agent Tools MCP command")
     focus_mcp_config_path: Path = Field(default=Path("/home/klim/.config/hoi4-agent-tools/config.json"))
     focus_mcp_workspace_id: str = Field(default="", description="Optional exact HOI4 Agent Tools workspace ID")
     focus_mcp_workspace_name: str = Field(default="chaos_redux", description="Workspace ID or short name passed to every tool call when no exact ID is configured (4.x resolves a mod's folder or workspace name itself)")

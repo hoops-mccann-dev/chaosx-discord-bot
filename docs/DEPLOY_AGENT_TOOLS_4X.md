@@ -39,3 +39,9 @@ Restart the bot service. The `/docs` and `/preview` commands register on start. 
 ## Rollback
 
 Set `CHAOSX_FOCUS_MCP_ARGS=-y hoi4-agent-tools@1.2.0` and restore the old config file. The code still runs against 1.x only for the unchanged tools, because it no longer calls `hoi4.mods` or `hoi4.focus_raster`, so a real rollback means redeploying the previous bot release.
+
+## Moving the pin from 4.12.0 to 4.22.3 (19 December 2026)
+
+- Checked against the published 4.22.3: every tool the bot calls (`hoi4.focus_render`, `tech_render`, `event_render`, `gui_render`, `reference_search`, `reference_read`) exists with every argument the bot passes. Since 4.13.0 the stdio server lists only the `core` tools, but a call to a tool outside the listed profiles still answers, so the bot needs no profile setting.
+- The ChaosX plugin in the vault is built against a server release: rebuild it (`node hoi4-agent-tools-plugin/build.mjs`) and pull the vault on the VPS, or `chaosx.*` previews fall back as described in section 4.
+- On the VPS, if `.env` has `CHAOSX_FOCUS_MCP_ARGS`, set it to `-y hoi4-agent-tools@4.22.3` (or delete the line), then restart. The first render after the restart downloads the package.
