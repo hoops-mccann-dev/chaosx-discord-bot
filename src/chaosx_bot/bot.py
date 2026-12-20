@@ -383,6 +383,7 @@ from . import engagement
 from . import bot_spam_banter, chat_gate, member_memory, moderation_cases, moderation_guard, output_guard
 from . import correction_fixes, idea_issues, self_update, tool_faults, tooling_sync, usage_totals
 from . import server_map, sticky, tool_releases
+from . import paste_guard
 from . import server_live
 from . import owner_ops
 from . import server_ops
@@ -899,11 +900,26 @@ def _format_duration(seconds: int) -> str:
     return f"{sec}s"
 
 
+# Words that are ordinary inside pasted logs, tracebacks and setup diagnostics (a WSL install runs `sudo`, git names
+# its credential helper, a Python traceback passes through urllib, an antivirus line says malware): in a long paste
+# they do not refuse the ask (the public path has no tools and no secrets; the boundary still holds). Off-topic words
+# only count in the opening and closing lines of a long paste; prompt-injection phrasing counts everywhere.
+LOG_COMMON_GUARD_TERMS = {
+    "sudo", "password", "credential", "access token", "api token", "moderation", "python script", "scrape",
+    "scraper", "urllib", "requests.get", "discord api", "load_token", "malware",
+}
+
+
 def public_ask_rejection_reason(request: str, *, reference_context: str = "") -> str | None:
     text = request.casefold()
-    if _contains_guard_term(text, PUBLIC_ASK_BLOCK_TERMS):
+    prose = text
+    block_terms = PUBLIC_ASK_BLOCK_TERMS
+    if len(text) > paste_guard.LOOKUP_MAX_CHARS:
+        prose = paste_guard.lookup_text(text)
+        block_terms = PUBLIC_ASK_BLOCK_TERMS - LOG_COMMON_GUARD_TERMS
+    if _contains_guard_term(text, block_terms):
         return PUBLIC_ASK_REDIRECT
-    if _contains_guard_term(text, PUBLIC_ASK_OFFTOPIC_TERMS):
+    if _contains_guard_term(prose, PUBLIC_ASK_OFFTOPIC_TERMS):
         return PUBLIC_ASK_REDIRECT
     if _contains_guard_term(text, PUBLIC_ASK_INJECTION_PATTERNS):
         return PUBLIC_ASK_REDIRECT
@@ -1208,7 +1224,7 @@ def format_warned_users(rows: list[tuple]) -> str:
     return "\n".join(lines)
 
 
-def format_auto_scan_notice(decision: AutoScanDecision, message: discord.Message, *, bot_message_id: int | None, warning_count: int | None = None) -> str:
+def format_auto_scan_notice(decision: AutoScanDecision, message: discord.Message, *, bot_message_id: int | None, warning_count: int | None = None, action_taken: str = "soft warning only") -> str:
     guild_id = message.guild.id if message.guild else None
     channel_id = getattr(message.channel, "id", None)
     message_link = getattr(message, "jump_url", "")
@@ -1221,14 +1237,14 @@ def format_auto_scan_notice(decision: AutoScanDecision, message: discord.Message
         f"- Reason: {sanitize_admin_context_text(decision.reason, limit=220)}\n"
         f"- Confidence: `{decision.confidence}`\n"
         + (f"- Warning count for this user: `{warning_count}`\n" if warning_count is not None else "")
-        + f"- Action taken: soft warning only\n"
+        + f"- Action taken: {action_taken}\n"
         + (f"- Message: {message_link}\n" if message_link else "")
         + (f"- Warning message ID: `{bot_message_id}`\n" if bot_message_id else "")
         + f"\n```text\n{excerpt}\n```"
     )
 
 
-async def send_auto_scan_notice(bot: ChaosXBot, decision: AutoScanDecision, message: discord.Message, *, bot_message_id: int | None) -> None:
+async def send_auto_scan_notice(bot: ChaosXBot, decision: AutoScanDecision, message: discord.Message, *, bot_message_id: int | None, action_taken: str = "soft warning only") -> None:
     channel_id = bot.settings.auto_scan_notify_channel_id or bot.settings.automation_reminder_channel_id
     if not channel_id:
         return
@@ -1247,7 +1263,7 @@ async def send_auto_scan_notice(bot: ChaosXBot, decision: AutoScanDecision, mess
     # Targeted mention: the warned user's <@id> renders clickable so mods can
     # jump to their profile, without enabling any other mention parsing.
     mentions = targeted_mentions([message.author.id])
-    for part in _chunk(format_auto_scan_notice(decision, message, bot_message_id=bot_message_id, warning_count=warning_count)):
+    for part in _chunk(format_auto_scan_notice(decision, message, bot_message_id=bot_message_id, warning_count=warning_count, action_taken=action_taken)):
         await channel.send(part, allowed_mentions=mentions)
 
 
@@ -7664,6 +7680,11 @@ def _persist_image_uris(images: list[str] | None, prefix: str = "chaosx_att") ->
     return paths
 
 
+# A game error.log or a tool's diagnostics file is routinely far bigger than what reaches the model; it is read
+# whole and its middle elided, up to this size (beyond it the file is acknowledged by name only).
+TEXT_ATTACHMENT_MAX_BYTES = 2_000_000
+
+
 async def _text_attachment(attachment, *, max_chars: int = 4000) -> str | None:
     """Return decoded text for a readable file attachment, else None.
 
@@ -7672,7 +7693,7 @@ async def _text_attachment(attachment, *, max_chars: int = 4000) -> str | None:
     are still read. Binary content is rejected via null-byte + control-char
     heuristics rather than by a fixed extension list.
     """
-    if getattr(attachment, "size", 0) > max_chars * 6:
+    if getattr(attachment, "size", 0) > max(max_chars * 6, TEXT_ATTACHMENT_MAX_BYTES):
         return None
     data = await _read_attachment_bytes(attachment)
     if not data or b"\x00" in data[:2048]:
@@ -7688,7 +7709,7 @@ async def _text_attachment(attachment, *, max_chars: int = 4000) -> str | None:
             text = data.decode("cp1252")
         except UnicodeDecodeError:
             return None
-    return text[:max_chars]
+    return paste_guard.fit_paste(text, max_chars)
 
 
 def _format_size(num_bytes: int) -> str:
@@ -7755,7 +7776,7 @@ async def attachment_context_for(
     message: discord.Message,
     *,
     max_images: int = 3,
-    max_text: int = 4000,
+    max_text: int | None = None,
     max_urls: int = 3,
     url_chars: int = 2500,
     settings: Settings | None = None,
@@ -7779,6 +7800,8 @@ async def attachment_context_for(
     video_blocks: list[str] = []
     unreadable: list[str] = []
     video_settings = settings
+    if max_text is None:
+        max_text = int(getattr(settings, "public_paste_max_chars", 0) or 4000)
     attachments = list(getattr(message, "attachments", None) or [])
     if attachments:
         logger.info(
@@ -10520,7 +10543,7 @@ async def run_voice_ask(
     rejection = public_ask_rejection_reason(request, reference_context=reference_context)
     if rejection:
         return rejection
-    max_chars = bot.settings.public_prompt_max_chars
+    max_chars = bot.settings.public_paste_max_chars
     if len(request) > max_chars:
         return "That question is too long for me to answer out loud. Please keep it short."
     limit = bot.settings.public_ask_limit_per_hour
@@ -10709,7 +10732,7 @@ async def run_voice_ask_stream(
     if rejection:
         yield rejection
         return
-    if len(request) > bot.settings.public_prompt_max_chars:
+    if len(request) > bot.settings.public_paste_max_chars:
         yield "That question is too long for me to answer out loud. Please keep it short."
         return
     limit = bot.settings.public_ask_limit_per_hour
@@ -10868,6 +10891,180 @@ def count_member_dislike(bot: Any, member_id: int, question: str) -> None:
     totals.note_dislike(member_id, question)
 
 
+# Messages already judged by the large-paste guard: a retry or a second path never warns twice for one paste.
+_LARGE_PASTE_HANDLED: set[int] = set()
+
+
+def _is_server_staff(member: Any) -> bool:
+    perms = getattr(member, "guild_permissions", None)
+    return bool(
+        perms
+        and (
+            getattr(perms, "administrator", False)
+            or getattr(perms, "manage_guild", False)
+            or getattr(perms, "manage_messages", False)
+            or getattr(perms, "moderate_members", False)
+            or getattr(perms, "kick_members", False)
+            or getattr(perms, "ban_members", False)
+        )
+    )
+
+
+async def _own_text_attachments(messages: list[Any], *, max_chars: int) -> str:
+    """Readable file text the member attached themselves (never linked pages or other people's attachments)."""
+    parts: list[str] = []
+    for item in messages:
+        for attachment in list(getattr(item, "attachments", None) or []):
+            ctype = str(getattr(attachment, "content_type", "") or "").lower()
+            ext = _attachment_ext(attachment)
+            if ctype.startswith(("image/", "video/", "audio/")) or ext in _IMAGE_EXTENSIONS or ext in VIDEO_EXTENSIONS:
+                continue
+            try:
+                text = await _text_attachment(attachment, max_chars=max_chars)
+            except Exception:
+                text = None
+            if text:
+                parts.append(text)
+    return "\n\n".join(parts)
+
+
+async def _paste_notice(*args: Any, **kwargs: Any) -> None:
+    """The moderators' notice; a failure to post it never undoes or blocks the warning itself."""
+    try:
+        await send_auto_scan_notice(*args, **kwargs)
+    except Exception as exc:
+        print(f"[paste-guard] notice failed: {type(exc).__name__}: {exc}", flush=True)
+
+
+async def guard_large_paste(
+    bot: "ChaosXBot",
+    message: discord.Message,
+    text: str,
+    *,
+    extra_messages: list[discord.Message] | None = None,
+) -> bool:
+    """Warn a member who deliberately feeds the bot a large paste that has nothing to do with the server.
+
+    Hoops McCann, 2026-12-20: long pastes are welcome (logs, diagnostics, crash reports, script, configs), but
+    "if a user deliberately feeds a large file that isn't relevant to the modding or server, etc. then the user
+    would get the first warning automatically by the bot. So a timeout and chaos ladder value goes down."
+
+    Returns True when the paste was warned (or already handled): the caller answers nothing, and the paste is
+    never repeated back. The relevance check is lenient (paste_guard): any log/script/diagnostic shape or project
+    word is relevant without asking, and only an explicit IRRELEVANT from the model counts. It never acts on the
+    owner, on staff, on bots or in DMs; it obeys the auto soft-warning switch, shadow mode and the per-user
+    warning rate limit. The penalty is the existing one: a `warn` on the moderation record (the § 7 ladder count and
+    its chaos ladder cost, applied by recompute_member_tiers) plus a soft-warning record for /admin warned-users.
+    """
+    settings = bot.settings
+    if not getattr(settings, "large_paste_warning_enabled", True):
+        return False
+    author = message.author
+    guild = message.guild
+    if guild is None or getattr(author, "bot", False) or int(author.id) == int(settings.owner_id or 0):
+        return False
+    message_id = int(getattr(message, "id", 0) or 0)
+    if message_id and message_id in _LARGE_PASTE_HANDLED:
+        return True
+    minimum = int(settings.large_paste_min_chars)
+    budget = int(settings.public_paste_max_chars)
+    batch = [*(extra_messages or []), message]
+    has_files = any(getattr(item, "attachments", None) for item in batch)
+    if len(text or "") < minimum and not has_files:
+        return False
+    if not settings.auto_scan_soft_warning_enabled or not await bot.store.automation_enabled(AUTO_WARNING_AUTOMATION_NAME):
+        return False
+    if settings.auto_scan_warning_limit_per_user_hour <= 0:
+        return False
+    file_text = await _own_text_attachments(batch, max_chars=budget) if has_files else ""
+    combined = "\n\n".join(part for part in (text or "", file_text) if part)
+    if len(combined) < minimum:
+        return False
+    member = author if hasattr(author, "guild_permissions") else await _resolve_member(guild, author.id)
+    if _is_server_staff(member):
+        return False
+    judged = paste_guard.fit_paste(combined, budget)
+    signals = await asyncio.to_thread(paste_guard.relevance_signals, judged)
+    if signals:
+        return False
+    if not await paste_guard.judge_irrelevant(judged, settings=settings):
+        return False
+
+    channel_id = getattr(message.channel, "id", None)
+    decision = AutoScanDecision(
+        "soft_warning", confidence=90, reason=paste_guard.LARGE_PASTE_REASON, source="large_paste"
+    )
+    if settings.auto_scan_shadow_mode:
+        await record_auto_scan_event(
+            bot,
+            AutoScanDecision("shadow", confidence=90, reason=f"shadow soft-warning: {decision.reason}"),
+            message,
+            bot_message_id=None,
+            response="",
+        )
+        await _paste_notice(bot, decision, message, bot_message_id=None, action_taken="none (shadow mode)")
+        return False
+    if message_id:
+        _LARGE_PASTE_HANDLED.add(message_id)
+        if len(_LARGE_PASTE_HANDLED) > 5000:
+            _LARGE_PASTE_HANDLED.clear()
+            _LARGE_PASTE_HANDLED.add(message_id)
+    rate = bot.rate_limiter.check(
+        bucket="auto_warning",
+        user_id=author.id,
+        limit=settings.auto_scan_warning_limit_per_user_hour,
+        window_seconds=3600,
+    )
+    if not rate.allowed:
+        # Same rule as the other soft warnings: the break is recorded and the moderators see it, but the member is
+        # not replied to, timed out or charged again inside the hour.
+        await record_auto_scan_event(bot, decision, message, bot_message_id=None, response="")
+        await _paste_notice(
+            bot, decision, message, bot_message_id=None, action_taken="recorded only (hourly warning limit reached)"
+        )
+        return True
+    try:
+        first = await bot.store.warning_count_for(author.id) == 0
+    except Exception:
+        first = True
+    minutes = int(settings.large_paste_timeout_minutes)
+    timed_out = False
+    if minutes > 0 and member is not None:
+        try:
+            await member.timeout(timedelta(minutes=minutes), reason=f"Automatic warning: {decision.reason}")
+            timed_out = True
+        except Exception as exc:
+            print(f"[paste-guard] timeout failed for {author.id}: {type(exc).__name__}: {exc}", flush=True)
+    action, rule = moderation_guard.next_step(0)  # the ladder's first step: a warning (§ 7.1)
+    try:
+        await asyncio.to_thread(
+            moderation_cases.record_action,
+            settings.db_path,
+            user_id=author.id,
+            action=action,
+            rule=rule,
+            reason=decision.reason,
+            actor_id=bot.user.id if getattr(bot, "user", None) else None,
+        )
+        await bot.store.recompute_member_tiers()
+    except Exception as exc:
+        print(f"[paste-guard] ladder penalty failed for {author.id}: {type(exc).__name__}: {exc}", flush=True)
+    reply = paste_guard.warning_text(minutes=minutes, timed_out=timed_out, first=first)
+    sent = None
+    try:
+        sent = await message.reply(reply, mention_author=False, allowed_mentions=safe_allowed_mentions())
+    except Exception as exc:
+        print(f"[paste-guard] warning reply failed for {author.id}: {type(exc).__name__}: {exc}", flush=True)
+    await record_auto_scan_event(bot, decision, message, bot_message_id=sent.id if sent else None, response=reply)
+    steps = ["soft warning", f"{minutes}-min timeout" if timed_out else "no timeout", "chaos ladder penalty (warn)"]
+    await _paste_notice(bot, decision, message, bot_message_id=sent.id if sent else None, action_taken=" · ".join(steps))
+    await bot.store.audit(
+        actor_id=author.id, guild_id=guild.id, channel_id=channel_id, command="large paste warning", summary=decision.reason
+    )
+    print(f"[paste-guard] warned {author.id}: {len(combined)} chars, timeout={timed_out}", flush=True)
+    return True
+
+
 async def run_public_ask_message(
     bot: ChaosXBot,
     message: discord.Message,
@@ -10881,6 +11078,18 @@ async def run_public_ask_message(
     guild_id = message.guild.id if message.guild else None
     channel_id = getattr(message.channel, "id", None)
     command_name = "help center" if help_center_mode else ("reply ask" if parent_bot_message_id else "mention ask")
+    # Pasted logs and diagnostics are welcome (the help center asks for them): nothing is refused for its length.
+    # The model gets up to public_paste_max_chars (a longer paste keeps its start and end), while retrieval, web
+    # search and the request classifiers read a short form, as they did when asks were capped.
+    full_request = paste_guard.fit_paste(request, bot.settings.public_paste_max_chars)
+    request = paste_guard.lookup_text(full_request)
+    if await guard_large_paste(
+        bot,
+        message,
+        full_request if help_center_mode else (message.content or full_request),
+        extra_messages=extra_messages,
+    ):
+        return None
     source_paths_allowed = public_ask_wants_sources(request)
     # The FTS query is synchronous SQLite; on a large index it blocks the loop for seconds, and every
     # interaction pressed in that window dies on Discord's 3-second ack limit. Run it off the loop.
@@ -10893,19 +11102,11 @@ async def run_public_ask_message(
     )
     memory_context = await fetch_message_ask_chain_context(bot, bot_message_id=parent_bot_message_id, guild_id=guild_id, channel_id=channel_id, public_only=True)
     domain_context = reference_context or memory_context
-    rejection = public_ask_rejection_reason(request, reference_context=domain_context)
+    rejection = public_ask_rejection_reason(full_request, reference_context=domain_context)
     if rejection:
         await message.reply(rejection, mention_author=False, allowed_mentions=safe_allowed_mentions())
         await bot.store.audit(actor_id=message.author.id, guild_id=guild_id, channel_id=channel_id, command=command_name, summary="public ask rejected")
         count_member_question(bot, message.author.id, request, refused=True, tool="chaosx.help_center" if help_center_mode else "chaosx.ask")
-        return
-    max_chars = bot.settings.public_prompt_max_chars
-    if len(request) > max_chars:
-        await message.reply(
-            f"Request is too long for public ChaosX asks. Limit: {max_chars} characters.",
-            mention_author=False,
-            allowed_mentions=safe_allowed_mentions(),
-        )
         return
     limit = bot.settings.public_ask_limit_per_hour
     rate: RateLimitResult | None = None
@@ -10969,7 +11170,7 @@ async def run_public_ask_message(
         except Exception:
             reply_context = ""
     addressed_context = addressed_message_context(
-        raw_content=request if help_center_mode else (message.content or ""),
+        raw_content=full_request if help_center_mode else (message.content or ""),
         request=request,
         reply_context=reply_context,
         has_conversation=bool(conversation_context.strip() or channel_context.strip()),
@@ -11007,7 +11208,7 @@ async def run_public_ask_message(
             evidence_enabled=bot.settings.web_evidence_enabled and wants_web_evidence_image(request),
         )
     prompt = build_public_prompt(
-        user_request=request,
+        user_request=full_request,
         guild_name=guild_name,
         channel_name=channel_name,
         reference_context=reference_context,
@@ -12128,7 +12329,7 @@ async def run_hermes_command(
             # The FTS query is synchronous SQLite; on a large index it blocks the loop for seconds, and every
             # interaction pressed in that window dies on Discord's 3-second ack limit. Run it off the loop.
             reference_context = await asyncio.to_thread(
-                bot.knowledge.public_ask_context, request, include_sources=source_paths_allowed
+                bot.knowledge.public_ask_context, paste_guard.lookup_text(request), include_sources=source_paths_allowed
             )
             rejection = public_ask_rejection_reason(request, reference_context=reference_context)
             if rejection:
@@ -12136,14 +12337,8 @@ async def run_hermes_command(
                 await bot.store.audit(actor_id=interaction.user.id, guild_id=interaction.guild_id, channel_id=interaction.channel_id, command=command_name, summary="public ask rejected")
                 count_member_question(bot, interaction.user.id, request, refused=True)
                 return
-        max_chars = max_chars_override or bot.settings.public_prompt_max_chars
-        if len(request) > max_chars:
-            await interaction.response.send_message(
-                f"Request is too long for public ChaosX commands. Limit: {max_chars} characters.",
-                ephemeral=True,
-                allowed_mentions=safe_allowed_mentions(),
-            )
-            return
+        # Never refused for its length (a pasted log is a normal question): the middle of a very long one is left out.
+        request = paste_guard.fit_paste(request, max_chars_override or bot.settings.public_paste_max_chars)
         if rate_bucket == "ask":
             limit = bot.settings.public_ask_limit_per_hour
         else:
@@ -12258,7 +12453,7 @@ async def run_hermes_command(
         and needs_web_evidence(request, reference_context=reference_context)
     ):
         web_context, evidence = await bot.web.search_evidence(
-            request,
+            paste_guard.lookup_text(request),
             max_pages=bot.settings.web_evidence_max_pages,
             # The attached PNG is a table scraped off a result page: only attach it when the member actually
             # asked for outside information. A fallback search still informs the answer, just without a picture.

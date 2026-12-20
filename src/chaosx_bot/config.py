@@ -113,7 +113,16 @@ class Settings(BaseSettings):
     bot_maker_name: str = Field(default="Hoops McCann", description="Who made/maintains the ChaosX bot")
     main_dev_name: str = Field(default="Hoops McCann", description="Main developer of Chaos Redux")
     public_scripted_limit_per_hour: int = Field(default=20, ge=0, le=500)
-    public_prompt_max_chars: int = Field(default=600, ge=100, le=4000)
+    # Replaces public_prompt_max_chars (a 600-character refusal): a new name, so an old CHAOSX_PUBLIC_PROMPT_MAX_CHARS=600
+    # left in a host .env is ignored instead of quietly bringing the refusal back.
+    public_paste_max_chars: int = Field(
+        default=12_000, ge=1000, le=50_000,
+        description="How much of a member's message or pasted file reaches the model. Nothing is refused for its "
+        "length: a longer paste keeps its beginning and end with the middle left out",
+    )
+    large_paste_warning_enabled: bool = Field(default=True, description="Give an automatic warning, a timeout and a chaos ladder penalty when a member deliberately feeds the bot a large paste unrelated to the mod, the tools or the server (also needs the auto soft-warning switch on)")
+    large_paste_min_chars: int = Field(default=1500, ge=500, le=50_000, description="Pastes shorter than this are never judged for relevance")
+    large_paste_timeout_minutes: int = Field(default=10, ge=0, le=1440, description="Timeout for an irrelevant large paste; 0 = warning and ladder penalty only")
     mention_ask_enabled: bool = Field(default=True, description="Allow direct @ChaosX mentions to act like public /ask; requires Discord Message Content Intent")
     auto_scan_enabled: bool = Field(default=True, description="Scan every new guild message with local rules, then use the public model for any posted auto-scan response")
     auto_scan_auto_answer_enabled: bool = Field(default=True, description="Allow auto-scan to route clearly in-domain questions plus local/catalog context through the public model")
