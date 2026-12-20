@@ -1423,13 +1423,43 @@ async def send_private_answer(message: discord.Message, text: str) -> bool:
     return True
 
 
+WEB_OWNER_NOTE = (
+    "This signed-in user is the owner: the maintainer of the Chaos Redux server and of the HOI4 Factory tools. "
+    "Recognise them as the owner, as you do in Discord. Server actions stay in Discord; this chat only answers."
+)
+
+
+async def web_identity_block(bot: Any, identity: dict[str, Any] | None) -> str:
+    """Who is asking on the web, as Discord knows them when their Discord account is linked.
+
+    The Discord id comes only from the accounts service (the linked account of the signed-in session), never from
+    the message text; member name, roles and owner recognition are resolved here, as for a Discord ask."""
+    identity = identity or {}
+    parts: list[str] = []
+    name = str(identity.get("display_name") or "").strip()
+    if name:
+        parts.append(f"Signed in to HOI4 Factory as: {name}")
+    discord_id = identity.get("discord_user_id")
+    if discord_id:
+        with contextlib.suppress(Exception):
+            discord_context = await bot.user_context_for(int(discord_id))
+            if discord_context:
+                parts.append("Their linked Discord account on the Chaos Redux server:\n" + discord_context)
+        if int(discord_id) == int(getattr(bot.settings, "owner_id", 0) or 0):
+            parts.append(WEB_OWNER_NOTE)
+    return "\n".join(parts)
+
+
 async def assistant_answer(
-    bot: Any, message: str, page_context: str, history: str, support: Any
+    bot: Any, message: str, page_context: str, history: str, support: Any, identity: dict[str, Any] | None = None
 ) -> tuple[str, str]:
     """The answer for one web assistant message. The reply is private to the signed-in user, so a shared state
     (present only when sharing is on) may shape it directly."""
     reference_context = await asyncio.to_thread(bot.knowledge.public_ask_context, message)
-    user_context = "\n\n".join(part for part in [page_context, support.prompt_block() if support else ""] if part)
+    who = await web_identity_block(bot, identity)
+    user_context = "\n\n".join(
+        part for part in [who, page_context, support.prompt_block() if support else ""] if part
+    )
     prompt = build_public_prompt(
         user_request=message,
         guild_name="HOI4 Factory (web assistant)",
@@ -3502,10 +3532,11 @@ class ChaosXBot(discord.Client):
 
     # ------------------------------------------------------------------ 3D workflow forum post (doc_watch.py)
     async def _assistant_answer(
-        self, message: str, page_context: str, history: str, support: "account_link.SupportState | None"
+        self, message: str, page_context: str, history: str, support: "account_link.SupportState | None",
+        identity: dict[str, Any] | None = None,
     ) -> tuple[str, str]:
         """A web assistant reply through the Discord ask path: same prompt builder, boundary, knowledge and model."""
-        return await assistant_answer(self, message, page_context, history, support)
+        return await assistant_answer(self, message, page_context, history, support, identity)
 
     async def _doc_watch_model(self, system: str, prompt: str) -> str:
         result = await _public_model_completion(

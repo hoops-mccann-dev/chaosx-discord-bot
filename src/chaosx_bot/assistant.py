@@ -181,7 +181,7 @@ def history_block(messages: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-Answer = Callable[[str, str, str, SupportState | None], Awaitable[tuple[str, str]]]
+Answer = Callable[[str, str, str, SupportState | None, dict[str, Any]], Awaitable[tuple[str, str]]]
 
 
 def _error(status: int, code: str, message: str, **extra: Any) -> web.Response:
@@ -267,8 +267,11 @@ class AssistantServer:
         if body.get("sharing") is True and isinstance(body.get("support"), dict):
             support = SupportState.from_payload(body["support"])
         history = history_block(self.store.thread(owners, limit=HISTORY_TURNS * 2))
+        # Who is asking, only from what the accounts service forwards from the signed-in session.
+        display_name = str(body.get("display_name") or (support.display_name if support else "") or "").strip()[:80]
+        identity = {"display_name": display_name, "discord_user_id": int(owners[1].split(":", 1)[1]) if len(owners) > 1 else None}
         try:
-            reply, model = await self.answer(message, page_context_block(context), history, support)
+            reply, model = await self.answer(message, page_context_block(context), history, support, identity)
         except Exception:  # the model failed: nothing is stored, so the limits are not charged
             return _error(503, "model_unavailable", "ChaosX could not answer just now. Try again in a minute.")
         reply = (reply or "").strip()

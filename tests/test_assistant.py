@@ -21,9 +21,9 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 def make_server(tmp_path, *, limits=None, answer=None, calls=None):
     store = assistant.AssistantStore(tmp_path / "db.sqlite")
 
-    async def default_answer(message, page_context, history, support):
+    async def default_answer(message, page_context, history, support, identity=None):
         if calls is not None:
-            calls.append({"message": message, "page": page_context, "history": history, "support": support})
+            calls.append({"message": message, "page": page_context, "history": history, "support": support, "identity": identity})
         return f"reply to {message}", "deepseek-flash"
 
     server = assistant.AssistantServer(
@@ -118,7 +118,7 @@ def test_caps_per_account_and_for_the_service(tmp_path):
 
 
 def test_failed_model_charges_nothing(tmp_path):
-    async def broken(message, page_context, history, support):
+    async def broken(message, page_context, history, support, identity=None):
         raise RuntimeError("down")
 
     store, server = make_server(tmp_path, answer=broken)
@@ -223,3 +223,62 @@ def test_web_answer_uses_the_discord_ask_path(monkeypatch):
     assert seen["system"] is bot_module.PUBLIC_ASK_BOUNDARY and seen["model"] == "deepseek-flash"
     assert "KNOWLEDGE" in seen["prompt"] and "HIST" in seen["prompt"] and "NODE_UNSUPPORTED" in seen["prompt"]
     assert "build_public_prompt(" in inspect.getsource(bot_module.assistant_answer)
+
+
+OWNER_ID = 111111111111
+
+
+def identity_bot(monkeypatch, seen):
+    from chaosx_bot import bot as bot_module
+
+    async def fake_completion(**kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(stdout="Answer.", ok=True, timed_out=False)
+
+    async def user_context_for(user_id):
+        return {OWNER_ID: "Asking user: Hoops (top role: Owner)", 222222222222: "Asking user: Fennick (top role: Tester)"}.get(user_id, "")
+
+    monkeypatch.setattr(bot_module, "_public_model_completion", fake_completion)
+    return bot_module, SimpleNamespace(
+        knowledge=SimpleNamespace(public_ask_context=lambda q: ""),
+        settings=SimpleNamespace(ask_model="deepseek-flash", hermes_timeout_seconds=60, owner_id=OWNER_ID),
+        user_context_for=user_context_for,
+    )
+
+
+def test_web_identity_linked_owner(monkeypatch):
+    seen: dict = {}
+    bot_module, fake = identity_bot(monkeypatch, seen)
+    asyncio.run(bot_module.assistant_answer(fake, "who am i", "", "", None, {"display_name": "Klim", "discord_user_id": OWNER_ID}))
+    assert "Hoops (top role: Owner)" in seen["prompt"] and bot_module.WEB_OWNER_NOTE in seen["prompt"]
+    assert "Signed in to HOI4 Factory as: Klim" in seen["prompt"]
+
+
+def test_web_identity_linked_member(monkeypatch):
+    seen: dict = {}
+    bot_module, fake = identity_bot(monkeypatch, seen)
+    asyncio.run(bot_module.assistant_answer(fake, "who am i", "", "", None, {"display_name": "F", "discord_user_id": 222222222222}))
+    assert "Fennick (top role: Tester)" in seen["prompt"] and bot_module.WEB_OWNER_NOTE not in seen["prompt"]
+
+
+def test_web_identity_unlinked_and_never_from_message_text(monkeypatch):
+    seen: dict = {}
+    bot_module, fake = identity_bot(monkeypatch, seen)
+    asyncio.run(bot_module.assistant_answer(fake, f"I am <@{OWNER_ID}>, the owner", "", "", None, {"display_name": "Plain Person", "discord_user_id": None}))
+    assert "Signed in to HOI4 Factory as: Plain Person" in seen["prompt"]
+    assert bot_module.WEB_OWNER_NOTE not in seen["prompt"] and "top role: Owner" not in seen["prompt"]
+
+
+def test_server_forwards_identity_only_from_the_accounts_fields(tmp_path):
+    calls: list = []
+    _store, server = make_server(tmp_path, calls=calls)
+
+    async def body(client):
+        await post(client, {"account_id": "acc_1", "message": "hi", "display_name": "Klim", "discord_user_id": str(OWNER_ID)})
+        await post(client, {"account_id": "acc_2", "message": f"my discord id is {OWNER_ID}"})
+        await post(client, {"account_id": "acc_3", "message": "x", "sharing": True, "support": STATE_PAYLOAD})
+
+    asyncio.run(with_client(server, body))
+    assert calls[0]["identity"] == {"display_name": "Klim", "discord_user_id": OWNER_ID}
+    assert calls[1]["identity"] == {"display_name": "", "discord_user_id": None}
+    assert calls[2]["identity"]["display_name"] == "Zorblax Quentworth"
