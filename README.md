@@ -1,5 +1,7 @@
 # ChaosX Discord Bot
 
+Website: [hoi4factory.app](https://hoi4factory.app) · Docs: [docs.hoi4factory.app](https://docs.hoi4factory.app)
+
 Community-facing Discord knowledge bot for the Chaos Redux server (the HOI4 Factory community server), with separate admin tools for operators. It answers questions about Chaos Redux and about the HOI4 Factory tools (HOI4 Agentic Setup, the Agentic HOI4 Modding kit, HOI4 Agent Tools, Live Tools, hoi4-imagegen, the ComfyUI portraits and the 3D workflow), from the tools' repositories, docs.hoi4factory.app and each tool's latest release README. Members who link their HOI4 Factory account and turn on sharing get private, setup-aware help (`/link`).
 
 ChaosX is intended for the community to ask bounded questions about the mod and the modding tools while keeping operational/admin actions restricted to the configured owner Discord user ID. Public token-consuming commands are rate-limited and length-limited.
