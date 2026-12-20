@@ -416,6 +416,9 @@ def search_archive(
 
 
 PAST_DISCUSSION_MAX_HITS = 6
+# One member's repeated messages may fill at most this many recall slots, so a single voice saying the same thing
+# over and over cannot become "what the server said" in everyone's answers. The owner is not capped.
+PAST_DISCUSSION_MAX_PER_AUTHOR = 1
 _MENTION_RE = re.compile(r"<@!?&?\d+>")
 
 
@@ -430,6 +433,7 @@ def past_discussion_block(
     max_chars_each: int = 220,
     reply_window_minutes: int = 30,
     max_total_chars: int = 2600,
+    max_per_author: int = PAST_DISCUSSION_MAX_PER_AUTHOR,
 ) -> str:
     """What people already said about this in public channels, as a few short recall lines for the answer prompt.
 
@@ -466,7 +470,19 @@ def past_discussion_block(
         picked.append({**row, "body": body, "is_owner": bool(owner_id) and author == int(owner_id)})
     # Equal relevance: Hoops' own words first, then newest (search_archive already sorted newest-first).
     picked.sort(key=lambda r: (-int(r.get("score") or 0), 0 if r["is_owner"] else 1))
-    picked = picked[: max(1, limit)]
+    per_author: dict[int, int] = {}
+    capped: list[dict[str, Any]] = []
+    for row in picked:
+        try:
+            author = int(row.get("author_id") or 0)
+        except (TypeError, ValueError):
+            author = 0
+        if not row["is_owner"]:
+            if per_author.get(author, 0) >= max_per_author:
+                continue
+            per_author[author] = per_author.get(author, 0) + 1
+        capped.append(row)
+    picked = capped[: max(1, limit)]
     if not picked:
         return ""
     replies = _replies_after(db_path, picked, skip_authors=skip, window_minutes=reply_window_minutes)

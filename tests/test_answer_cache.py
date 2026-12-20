@@ -50,8 +50,8 @@ def test_cache_is_wired_into_the_ask_command():
     source = (Path(__file__).resolve().parents[1] / "src" / "chaosx_bot" / "bot.py").read_text(
         encoding="utf-8"
     )
-    assert "bot.answer_cache.get(question, live_commit=commit)" in source
-    assert "bot.answer_cache.put(question, output, commit=bot.knowledge.commit_sha())" in source
+    assert "bot.answer_cache.get(question, live_commit=commit, viewer=interaction.user.id)" in source
+    assert "bot.answer_cache.put(question, output, commit=bot.knowledge.commit_sha(), viewer=interaction.user.id)" in source
 
 
 def test_near_duplicate_question_hits(tmp_path):
@@ -85,3 +85,16 @@ def test_disabled_cache_neither_stores_nor_serves(tmp_path):
     cache = AnswerCache(tmp_path / "a.db", enabled=False)
     cache.put("how does the chaos meter work", "It rises.")
     assert cache.get("how does the chaos meter work") is None
+
+
+def test_an_answer_is_only_replayed_to_the_member_who_asked(tmp_path):
+    """Answers are written with the asker's own memory (and the owner's private facts), so they never cross members."""
+    cache = AnswerCache(tmp_path / "a.db")
+    cache.put("how does the chaos meter work", "Alex, as you said last week, it rises.", commit="c1", viewer=111)
+    assert cache.get("how does the chaos meter work", live_commit="c1", viewer=111) == "Alex, as you said last week, it rises."
+    assert cache.get("how does the chaos meter work", live_commit="c1", viewer=222) is None
+    # Near-duplicates stay inside the same member's entries too.
+    assert cache.get("how does the chaos meter actually work", live_commit="c1", viewer=222) is None
+    assert cache.get("how does the chaos meter actually work", live_commit="c1", viewer=111) is not None
+    # A member-scoped entry is not served to an unscoped lookup either.
+    assert cache.get("how does the chaos meter work", live_commit="c1") is None

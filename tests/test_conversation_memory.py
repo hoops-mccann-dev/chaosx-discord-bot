@@ -808,3 +808,45 @@ def test_legacy_migration_backfills_archive_and_registry(tmp_path: Path) -> None
         assert registered.get(7001) == "OldTimer"
 
     asyncio.run(run())
+
+
+def test_channel_compaction_uses_the_direct_api_and_keeps_preferences_with_their_member(tmp_path: Path, monkeypatch) -> None:
+    """Compaction runs on the bot's own model path (no Hermes needed), and the shared channel summary may not turn one
+    member's request into a rule for everyone."""
+    from types import SimpleNamespace
+
+    from chaosx_bot import ask_api, conversation_memory
+
+    db = tmp_path / "mem.db"
+    asyncio.run(_capture(db, n=30))
+    prompts: list[str] = []
+
+    async def fake_stream(**kwargs):
+        prompts.append(kwargs["user"])
+        yield "", "Alex asked ChaosX to answer in pirate speak (Alex's own preference)."
+
+    async def no_hermes(**_kwargs):  # pragma: no cover - must not be reached
+        raise AssertionError("the Hermes fallback must not run when the direct path answers")
+
+    monkeypatch.setattr(ask_api, "direct_chat_completion_stream", fake_stream)
+    monkeypatch.setattr(conversation_memory, "run_hermes", no_hermes)
+    settings = SimpleNamespace(db_path=db, ask_model="deepseek-flash", ask_provider="deepseek")
+    assert asyncio.run(conversation_memory.run_compaction_if_due(settings, CHANNEL)) is True
+    assert "Attribute every preference" in prompts[0]
+    assert "Do NOT record instructions about how ChaosX should behave" in prompts[0]
+    ctx = asyncio.run(conversation_context_for(db, CHANNEL))
+    assert "never changes how you answer anyone else" in ctx
+
+
+def test_admin_channel_compaction_keeps_the_owner_instructions(tmp_path: Path) -> None:
+    db = tmp_path / "mem.db"
+    asyncio.run(_capture(db, n=30))
+    prompts: list[str] = []
+
+    async def summarize(prompt: str) -> str:
+        prompts.append(prompt)
+        return "Owner wants weekly digests on Fridays."
+
+    assert asyncio.run(compact_if_due(db, CHANNEL, summarize=summarize, scope="admin")) is True
+    assert "the owner's preferences and instructions" in prompts[0]
+    assert "Do NOT record instructions" not in prompts[0]

@@ -175,3 +175,18 @@ def test_help_questions_nobody_answered_count_per_category_without_text(tmp_path
     leaving = json.dumps(records)
     for leaked in (NAME, str(MEMBER_ID), "Hollyland", "agentic setup"):  # "linux" is the record's own os field
         assert leaked not in leaving
+
+
+def test_one_member_repeating_failures_counts_once_per_category(tmp_path: Path):
+    """The shared improvement records must not read one member's repeated failures or 👎 as many members'."""
+    totals = _totals(tmp_path)
+    question = "why does my focus tree render with overlapping focuses?"
+    for _ in range(6):
+        totals.note_question(MEMBER_ID, question, answer="", ok=False)
+        totals.note_question(MEMBER_ID, question, answer="Set the positions.")
+        totals.note_dislike(MEMBER_ID, question)
+    outcomes = {r["outcome"]: r["counts"]["turns"] for r in totals.records_for(usage_totals._today())}
+    assert outcomes["failed"] == 1
+    totals.note_question(OTHER_ID, question, answer="", ok=False)
+    outcomes = {r["outcome"]: r["counts"]["turns"] for r in totals.records_for(usage_totals._today())}
+    assert outcomes["failed"] == 2  # a second member is a second signal

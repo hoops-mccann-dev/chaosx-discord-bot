@@ -98,3 +98,32 @@ def test_lines_are_trimmed_and_mentions_never_ping(tmp_path):
     long_line = next(line for line in block.splitlines() if "long:" in line)
     assert "<@123>" not in long_line and "@member" in long_line
     assert long_line.endswith("…") and len(long_line) < 160
+
+
+def test_one_member_repeating_a_claim_fills_one_recall_slot_only(tmp_path):
+    """A single member saying the same thing over and over must not become "what the server said" for everyone."""
+    db = tmp_path / "spam.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE message_archive (id INTEGER PRIMARY KEY, message_id INTEGER, channel_id INTEGER, author_id INTEGER,"
+        " author_name TEXT, content TEXT, created_at TEXT, visibility TEXT DEFAULT 'public')"
+    )
+    base = datetime.now(timezone.utc) - timedelta(days=3)
+    rows = [(100 + i, 77, "loud", f"the chaos meter resets every single day, trust me ({i})") for i in range(5)]
+    rows.append((200, 78, "quiet", "the chaos meter does not reset daily, it decays slowly"))
+    rows.append((300, OWNER, "Hoops", "chaos meter decays, it never resets every day"))
+    rows.append((301, OWNER, "Hoops", "again: the chaos meter never resets every day, it decays"))
+    for offset, (mid, author, name, content) in enumerate(rows):
+        conn.execute(
+            "INSERT INTO message_archive (message_id, channel_id, author_id, author_name, content, created_at)"
+            " VALUES (?, 1, ?, ?, ?, ?)",
+            (mid, author, name, content, (base + timedelta(hours=offset * 5)).isoformat(timespec="seconds")),
+        )
+    conn.commit()
+    conn.close()
+    block = past_discussion_block(db, "does the chaos meter reset every day?", owner_id=OWNER, reply_window_minutes=0)
+    hit_lines = [line for line in block.splitlines() if line.startswith("- ")]
+    assert sum("loud:" in line for line in hit_lines) == 1
+    assert any("quiet:" in line for line in hit_lines)
+    # The owner's own words are not capped.
+    assert sum("Hoops McCann:" in line for line in hit_lines) == 2

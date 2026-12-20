@@ -197,6 +197,7 @@ from .hermes_bridge import (
     strip_tool_call_markup,
     run_hermes,
     HERMES_UNAVAILABLE_RC,
+    hermes_cli_available,
     AUTO_SCAN_ANSWER_BOUNDARY,
     AUTO_SCAN_BANTER_BOUNDARY,
     AUTO_SCAN_WARNING_BOUNDARY,
@@ -382,6 +383,7 @@ from . import banter_budget
 from . import engagement
 from . import bot_spam_banter, chat_gate, member_memory, moderation_cases, moderation_guard, output_guard
 from . import correction_fixes, idea_issues, self_update, tool_faults, tooling_sync, usage_totals
+from . import hermes_improvement
 from . import server_map, sticky, tool_releases
 from . import paste_guard
 from . import server_live
@@ -3796,6 +3798,10 @@ class ChaosXBot(discord.Client):
             self._usage_totals_task = asyncio.create_task(self._usage_totals_worker(120), name="chaosx-usage-totals")
         if getattr(self, "_fault_filing_task", None) is None or self._fault_filing_task.done():
             self._fault_filing_task = asyncio.create_task(self._fault_filing_worker(300), name="chaosx-fault-filing")
+        if getattr(self, "_curated_improvement_task", None) is None or self._curated_improvement_task.done():
+            self._curated_improvement_task = asyncio.create_task(
+                self._curated_improvement_worker(900), name="chaosx-curated-improvement"
+            )
         if getattr(self, "_bot_spam_banter_task", None) is None or self._bot_spam_banter_task.done():
             self._bot_spam_banter_task = asyncio.create_task(
                 self._bot_spam_banter_worker(90), name="chaosx-bot-spam-banter"
@@ -5989,6 +5995,30 @@ class ChaosXBot(discord.Client):
             except Exception as exc:  # never let the loop die
                 print(f"[faults] tick failed: {type(exc).__name__}", flush=True)
             await asyncio.sleep(3600)
+
+    async def _curated_improvement_worker(self, delay_seconds: int) -> None:
+        """Once a day: hand owner-approved and multi-member feedback to the curated Hermes improvement run.
+
+        The only path from member feedback into the shared Hermes skill library (see hermes_improvement). It does
+        nothing while there is nothing curated, and nothing on a host without the Hermes CLI."""
+        await asyncio.sleep(max(60, delay_seconds))
+        while True:
+            try:
+                if await self.store.automation_enabled(hermes_improvement.AUTOMATION_NAME) and hermes_cli_available(
+                    self.settings.hermes_bin
+                ):
+                    report = await hermes_improvement.run_once(self.settings)
+                    if report.get("ran"):
+                        print(
+                            f"[improvement] curated items={report['items']} owner={report['owner']} "
+                            f"rc={report.get('returncode')} verdict={report.get('verdict')}",
+                            flush=True,
+                        )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # never let the loop die
+                print(f"[improvement] tick failed: {type(exc).__name__}: {exc}", flush=True)
+            await asyncio.sleep(24 * 3600)
 
     async def file_tool_faults(
         self, *, run: Callable[[list[str]], tuple[int, str]] | None = None, gh_present: bool | None = None
@@ -10040,6 +10070,18 @@ class _ThinkingFeed:
         self.message = None
 
 
+def _curated_lessons(bot: "ChaosXBot") -> str:
+    """The curated answer lessons from the shared Hermes skill (see hermes_improvement). Never fatal."""
+    settings_obj = getattr(bot, "settings", None)
+    profile = str(getattr(settings_obj, "hermes_profile", "") or "")
+    if not profile:
+        return ""
+    try:
+        return hermes_improvement.curated_lessons_block(Path.home() / ".hermes", profile)
+    except Exception:
+        return ""
+
+
 async def _public_model_completion(
     *,
     bot: "ChaosXBot",
@@ -10077,6 +10119,10 @@ async def _public_model_completion(
     user_part = prompt[len(system):].strip() if prompt.startswith(system) else prompt.strip()
     if attachment_text:
         user_part = user_part + "\n\n" + attachment_text
+    # Shared lessons reach every answer only through the curated job (owner-approved or multi-member items).
+    lessons = _curated_lessons(bot)
+    if lessons:
+        system = f"{system}\n\n{lessons}"
     try:
         if require_tools:
             # The no-tools completion can only describe an action; describing it in the
@@ -10152,6 +10198,9 @@ async def _public_model_completion(
                 activity_label=activity_label,
                 actor_id=actor_id,
                 progress_callback=feed_progress if feed is not None else None,
+                # Only the owner paths ask for the full tool run (no toolsets pin, project rules on); every other
+                # fallback is a member-scoped run without memory or skill tools.
+                owner_run=fallback_toolsets is None and not fallback_ignore_rules,
             )
         finally:
             for path in image_paths:
@@ -10210,6 +10259,7 @@ async def verify_owner_action_claim(bot: "ChaosXBot", *, request: str, claim: st
             toolsets=None,
             ignore_rules=False,
             activity_label="action read-back",
+            owner_run=True,
         )
         verdict = (result.stdout or "").strip()
     except Exception as exc:  # a failed read-back is not a confirmation
@@ -12589,6 +12639,7 @@ async def run_hermes_command(
                 activity_label=command_name,
                 actor_id=interaction.user.id,
                 progress_callback=progress_callback if owner_only else None,
+                owner_run=owner_only,
             )
     finally:
         if progress_stop is not None:
@@ -14124,7 +14175,9 @@ def register_commands(bot: ChaosXBot) -> None:
         # anything about the present, so figures are never stale).
         commit = bot.knowledge.commit_sha()
         cached = (
-            bot.answer_cache.get(question, live_commit=commit) if visibility != "private" else None
+            bot.answer_cache.get(question, live_commit=commit, viewer=interaction.user.id)
+            if visibility != "private"
+            else None
         )
         if cached:
             await interaction.response.send_message(
@@ -14146,7 +14199,8 @@ def register_commands(bot: ChaosXBot) -> None:
         )
         if answer is not None and visibility != "private" and not _member_answers_private(bot, interaction.user.id):
             _result, output = answer
-            bot.answer_cache.put(question, output, commit=bot.knowledge.commit_sha())
+            # Keyed by the asker: the answer was written with their own memory (and the owner's private facts).
+            bot.answer_cache.put(question, output, commit=bot.knowledge.commit_sha(), viewer=interaction.user.id)
 
     @bot.tree.command(name="usage-data", description="What ChaosX counts to improve the modding tools, and how to opt out.")
     @app_commands.describe(action="status (default), opt-out or opt-in")
