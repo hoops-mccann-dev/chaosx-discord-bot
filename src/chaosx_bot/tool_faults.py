@@ -41,6 +41,8 @@ from typing import Any, Callable, Iterable, Sequence
 from .db import connect as _db_connect
 
 TOOL_NAME = "hoi4-agent-tools"
+SETUP_TOOL = "hoi4-agentic-setup"
+REPO_FOR_TOOL = {TOOL_NAME: "klimPaskov/hoi4-agent-tools", SETUP_TOOL: "klimPaskov/HOI4-Mod-Setup"}
 PUBLIC_CALL = re.compile(r"^hoi4\.[a-z][a-z0-9_]{1,63}$")
 CODE = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
 EXCEPTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -384,6 +386,19 @@ def report_texts(fault: dict[str, Any]) -> tuple[str, str, str]:
     """asked, happened and repro for the kit reporter, made only from the signature's fields and invented values."""
     codes = json.loads(fault.get("codes") or "[]")
     code_text = ", ".join(f"`{code}`" for code in codes) or "no error code"
+    if fault.get("tool") == SETUP_TOOL:
+        # A Setup error reported by several linked members (account_link): the step and the code, nothing else.
+        asked = (
+            "Several different people ran HOI4 Agentic Setup and reached the step below. Their setup states, shared "
+            "with a Discord help bot, carry the same error signature. No member text is included."
+        )
+        happened = f"Setup stopped at `{fault['call']}` with {code_text}, for several different people."
+        repro = "\n".join([
+            f"step: {fault['call']}",
+            f"app version: {fault['version']}",
+            f"error signature: {','.join(codes) or '-'}",
+        ])
+        return asked, happened, repro
     asked = (
         f"A read-only MCP client (a Discord bot that renders previews) called `{fault['call']}` over stdio with a "
         "configured workspace and an existing target. The names below are invented examples, not the real call."
@@ -444,7 +459,7 @@ def run_reporter(
     repro_file = state_dir / f"repro-{int(fault['id'])}.txt"
     repro_file.write_bytes(repro.encode("utf-8"))
     argv = ["--tool", fault["call"], "--version", fault["version"], "--asked", asked, "--happened", happened,
-        "--repro", str(repro_file), "--repo", "klimPaskov/hoi4-agent-tools"]
+        "--repro", str(repro_file), "--repo", REPO_FOR_TOOL.get(str(fault.get("tool") or ""), "klimPaskov/hoi4-agent-tools")]
     if automatic:
         argv += ["--file"]
     elif file:

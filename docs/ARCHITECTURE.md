@@ -242,3 +242,47 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
 - **Bot role colour.** When Discord refuses to recolour the bot's own role, the hourly pass logs it once and stops
   asking. `/admin tiers action:roles` still reports it, with the fix: set the colour once in Server Settings > Roles,
   or give the bot a role above it.
+
+## Setup-aware help for linked members (accounts 0.4.0; 2026-12-20)
+
+- **Who owns what.** The accounts service owns the Discord link (OAuth on hoi4factory.app/account), the consent
+  switch "Let ChaosX Bot see my setup state to help me" and the read log the member sees. The bot only reads
+  `GET {CHAOSX_ACCOUNTS_URL}/support/discord/{discord_user_id}?context=...` with the service token in
+  `CHAOSX_ACCOUNTS_TOKEN_FILE` (default `/etc/hoi4-accounts-bot/token`, written by the accounts install script).
+  A 404 means not linked or not shared, and the bot does not try to tell them apart. While the token file is
+  unreadable, the feature is off and the bot behaves as before.
+- **Commands.** `/link` answers privately with the account page and whether the member's state is shared (one
+  logged read, context `link-status`). `/unlink` answers privately with where to unlink or stop sharing; the bot
+  holds no copy, so it has nothing to delete.
+- **When the state is read.** Only after a help question (`account_link.HELP_QUESTION`: setup, install, tools,
+  errors) from the member who asked, on `/ask`, mention or reply asks and #help-center. Never for the owner.
+- **Where it may appear.** The normal answer is made exactly as before, without the state. Then
+  `setup_aware_followup` reads the state and sends a short addition only to that member: an ephemeral follow-up
+  for `/ask`, a DM for mention asks and help threads. If the DM fails, the addition is dropped, never posted
+  publicly. `account_link.scrub_public` removes every private value of a state from a text, for any later public
+  use. Tests: `tests/test_account_link.py` (a public reply never contains a support-state field, the prompt
+  builders never take the state, the senders are private only).
+- **Without a link.** A member who has not shared gets one short private hint, once ever, of what linking gives.
+- **Nothing is kept.** The state lives only for the one model call. Two small tables remain: `account_link_hints`
+  (a salted member hash, so the hint is said once) and `linked_error_sightings` (below).
+- **Separate from the usage totals.** The anonymous usage totals (`usage_totals`, `/usage-data`) have their own
+  switch and never read or feed this path, and this path never counts anything for them. A test keeps the two
+  modules from importing each other.
+- **Recurring Setup errors.** Each recent error with an `UPPER_SNAKE` signature is counted once per salted member
+  hash and step. When `CHAOSX_LINKED_FAULT_MIN_MEMBERS` (3) different members have it, each new member's sighting
+  is recorded in `tool_faults` as tool `hoi4-agentic-setup`, call `setup.<step>`, the app version and the code.
+  From there the usual caps and owner review apply, and a filing goes to `klimPaskov/HOI4-Mod-Setup` with text made
+  only from the signature (`tool_faults.REPO_FOR_TOOL`, `report_texts`). Error messages are never read for this.
+
+## Public docs as a knowledge root (2026-12-20)
+
+- `public_docs.refresh` crawls docs.hoi4factory.app from its home page (same host, at most 200 pages) and fetches the
+  README of every tool project's latest GitHub release (`projects.PROJECTS`, kind `tool`). Each page becomes one
+  Markdown file in the `public-docs` root (`CHAOSX_PUBLIC_DOCS_DIR`, default beside the database), with its source
+  URL and release tag at the top. A file is rewritten only when its text changed, and a page that disappeared is
+  deleted, unless the whole site failed to answer, in which case the old files stay.
+- The root is added to the knowledge roots automatically (`_knowledge_roots`) and refreshed by the tooling sync
+  worker every `CHAOSX_PUBLIC_DOCS_REFRESH_HOURS` (6); a change re-indexes only that root. It is skipped by the git
+  sync. `CHAOSX_PUBLIC_DOCS_ENABLED=false` turns it off.
+- Each file says it is the current public documentation and that a question it does not cover gets "I do not
+  know"; `GROUNDING_RULE` already forbids filling such a gap with general knowledge.
