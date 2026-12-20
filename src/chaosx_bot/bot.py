@@ -373,6 +373,8 @@ from .answer_cache import AnswerCache
 from .capabilities import probe_capabilities
 from .denial_guard import corrective_prompt, is_denial
 from . import ask_api
+from . import account_link
+from . import public_docs
 from . import answer_panel
 from . import banter_budget
 from . import engagement
@@ -1419,6 +1421,87 @@ async def send_private_answer(message: discord.Message, text: str) -> bool:
     return True
 
 
+def _public_docs_dir(settings: Settings) -> Path:
+    return Path(settings.public_docs_dir or (Path(settings.db_path).resolve().parent / public_docs.ROOT_NAME))
+
+
+def _knowledge_roots(settings: Settings) -> list[tuple[str, Path]]:
+    """The configured tooling roots, plus the public docs root (docs site and release READMEs) when it is on."""
+    roots = list(parse_extra_roots(settings.extra_knowledge_roots))
+    if settings.public_docs_enabled and not any(name == public_docs.ROOT_NAME for name, _ in roots):
+        roots.append((public_docs.ROOT_NAME, _public_docs_dir(settings)))
+    return roots
+
+
+async def setup_aware_followup(
+    bot: ChaosXBot,
+    *,
+    user_id: int,
+    question: str,
+    public_answer: str,
+    context: str,
+    send_private: Any,
+    hint: bool = True,
+) -> str:
+    """After a member's help answer: their shared setup state, used only in a private addition (account_link)."""
+    if user_id == int(bot.settings.owner_id or 0):
+        return "skipped"
+
+    async def model(system: str, prompt: str) -> str:
+        result = await _public_model_completion(
+            bot=bot,
+            system=system,
+            prompt=prompt,
+            model=bot.settings.ask_model,
+            reasoning_effort="low",
+            timeout_seconds=min(120, bot.settings.hermes_timeout_seconds),
+            activity_label="setup-aware help",
+            actor_id=user_id,
+        )
+        return result.stdout or ""
+
+    store = getattr(bot, "fault_store", None)
+    try:
+        return await account_link.setup_aware_followup(
+            client=getattr(bot, "accounts", None),
+            store=getattr(bot, "link_store", None),
+            user_id=user_id,
+            question=question,
+            public_answer=public_answer,
+            context=context,
+            model=model,
+            send_private=send_private,
+            note_fault=store.record if store is not None else None,
+            min_members=bot.settings.linked_fault_min_members,
+            hint=hint,
+        )
+    except Exception as exc:  # the private addition is a bonus; it must never break the answer already sent
+        print(f"[account-link] follow-up failed: {type(exc).__name__}", flush=True)
+        return "failed"
+
+
+def _dm_sender(user: Any) -> Any:
+    async def send(text: str) -> bool:
+        try:
+            await user.send(text, allowed_mentions=safe_allowed_mentions())
+            return True
+        except (discord.HTTPException, discord.Forbidden, OSError, AttributeError):
+            return False  # DMs closed: the private addition is dropped, never posted publicly
+
+    return send
+
+
+def _ephemeral_sender(interaction: discord.Interaction) -> Any:
+    async def send(text: str) -> bool:
+        try:
+            await interaction.followup.send(text, ephemeral=True, allowed_mentions=safe_allowed_mentions())
+            return True
+        except (discord.HTTPException, OSError):
+            return False
+
+    return send
+
+
 def _member_answers_private(bot: ChaosXBot, user_id: int) -> bool:
     """True when this member asked for private answers (Settings -> Hide answer / go private)."""
     try:
@@ -2380,8 +2463,16 @@ class ChaosXBot(discord.Client):
             settings.qoder_repowiki_path,
             catalog_repo=visual_repo,
             autorebuild=settings.index_autorebuild,
-            extra_roots=parse_extra_roots(settings.extra_knowledge_roots),
+            extra_roots=_knowledge_roots(settings),
         )
+        # Setup-aware help (accounts 0.4.0): reads a member's shared setup state, never stores it.
+        self.accounts = account_link.AccountsClient(settings.accounts_url, settings.accounts_token_file)
+        self.link_store: account_link.LinkStore | None = None
+        try:
+            self.link_store = account_link.LinkStore(settings.db_path)
+        except Exception as exc:  # noqa: BLE001 - optional, must not stop the bot
+            print(f"ChaosX account link store off: {type(exc).__name__}", flush=True)
+        self.public_docs_result: public_docs.RefreshResult | None = None
         self.mcp_session = SharedMcpSession(settings)
         self.fault_store: tool_faults.FaultStore | None = None
         if settings.tool_faults_enabled:
@@ -5703,9 +5794,25 @@ class ChaosXBot(discord.Client):
         10 commits behind while the bot answered from the stale copy (found 2026-10-31).
         """
         await asyncio.sleep(max(20, delay_seconds))
+        next_docs = 0.0
         while True:
             settings = self.settings
-            roots = list(getattr(self.knowledge, "extra_roots", None) or [])
+            roots = [
+                (name, root) for name, root in (getattr(self.knowledge, "extra_roots", None) or [])
+                if name != public_docs.ROOT_NAME  # not a git clone; refreshed from the web below
+            ]
+            if settings.public_docs_enabled and time.monotonic() >= next_docs:
+                next_docs = time.monotonic() + int(settings.public_docs_refresh_hours) * 3600
+                try:
+                    result = await asyncio.to_thread(public_docs.refresh, _public_docs_dir(settings))
+                    self.public_docs_result = result
+                    print(f"[public-docs] {result.line()}", flush=True)
+                    if result.changed:
+                        await asyncio.to_thread(self.knowledge._ensure_index_sync)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # never let a docs failure stop the loop
+                    print(f"[public-docs] refresh failed: {type(exc).__name__}: {exc}", flush=True)
             if settings.tooling_sync_enabled and roots:
                 try:
                     results = await asyncio.to_thread(tooling_sync.sync_all, roots)
@@ -10956,6 +11063,19 @@ async def run_public_ask_message(
             first_sent = await message.reply(content, **first_kwargs)
         else:
             await message.channel.send(content, allowed_mentions=safe_allowed_mentions())
+    if result.ok and memory_output != PUBLIC_ASK_REDIRECT:
+        # The answer above was made without the member's setup state; their state only ever reaches a DM.
+        asyncio.create_task(
+            setup_aware_followup(
+                bot,
+                user_id=message.author.id,
+                question=request,
+                public_answer=memory_output,
+                context="help-thread" if help_center_mode else "mention-ask",
+                send_private=_dm_sender(message.author),
+            ),
+            name="chaosx-setup-aware-help",
+        )
     if private_set:
         return memory_output
     if first_sent and result.ok and memory_output != PUBLIC_ASK_REDIRECT:
@@ -12454,6 +12574,17 @@ async def run_hermes_command(
         citations=_citations,
         unverified=_unverified,
     )
+    if not owner_only and rate_bucket == "ask" and result.ok and send_output:
+        # The answer above was made without the member's setup state; their state only ever reaches an
+        # ephemeral addition that only they see.
+        await setup_aware_followup(
+            bot,
+            user_id=interaction.user.id,
+            question=request,
+            public_answer=memory_output,
+            context="ask",
+            send_private=_ephemeral_sender(interaction),
+        )
     return result, output
 
 
@@ -13777,8 +13908,38 @@ def register_commands(bot: ChaosXBot) -> None:
             text = "Your questions count in the daily totals again."
         else:
             state = "out of" if await asyncio.to_thread(totals.opted_out, interaction.user.id) else "in"
-            text = f"{usage_totals.PRIVACY_NOTE}\n\nYour questions are currently {state} the totals."
+            text = (
+                f"{usage_totals.PRIVACY_NOTE}\n\nYour questions are currently {state} the totals.\n"
+                "This is separate from sharing your setup state through a linked account (`/link`)."
+            )
         await interaction.response.send_message(text, ephemeral=True, allowed_mentions=safe_allowed_mentions())
+
+    @bot.tree.command(name="link", description="Link your HOI4 Factory account so ChaosX can help with your setup privately.")
+    async def link_account(interaction: discord.Interaction) -> None:
+        if not await public_gate(interaction, settings):
+            return
+        client = getattr(bot, "accounts", None)
+        shared: bool | None = None
+        if client is not None and client.enabled:
+            # The member asked about their own link: one logged read, nothing kept.
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            state = await client.support_state(interaction.user.id, context="link-status")
+            shared = True if state is not None else (None if client.last_problem else False)
+            await interaction.followup.send(
+                account_link.link_status_text(shared), ephemeral=True, allowed_mentions=safe_allowed_mentions()
+            )
+            return
+        await interaction.response.send_message(
+            account_link.link_status_text(None), ephemeral=True, allowed_mentions=safe_allowed_mentions()
+        )
+
+    @bot.tree.command(name="unlink", description="How to unlink your HOI4 Factory account or stop sharing your setup state.")
+    async def unlink_account(interaction: discord.Interaction) -> None:
+        if not await public_gate(interaction, settings):
+            return
+        await interaction.response.send_message(
+            account_link.UNLINK_TEXT, ephemeral=True, allowed_mentions=safe_allowed_mentions()
+        )
 
     @bot.tree.command(name="memory", description="See what ChaosX remembers about you, or forget it.")
     async def chaosx_memory(interaction: discord.Interaction) -> None:

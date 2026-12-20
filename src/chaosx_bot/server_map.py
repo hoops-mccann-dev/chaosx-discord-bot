@@ -172,6 +172,8 @@ PUBLIC_COMMANDS: tuple[str, ...] = (
     "ask",
     "memory",
     "usage-data",
+    "link",
+    "unlink",
     "modding",
     "event",
     "preview",
@@ -243,6 +245,7 @@ def render_info_help() -> str:
 ### You
 - `/memory` — see what ChaosX remembers about you, or wipe it. ⚙️ under any answer opens your settings.
 - `/usage-data` — what ChaosX counts (anonymous daily question totals) to improve the modding tools, and how to opt out.
+- `/link` — link your HOI4 Factory account so ChaosX can help with your setup privately; `/unlink` says how to undo it.
 
 `/help` always shows the full, current list."""
 
@@ -288,7 +291,8 @@ Use ChaosX for Chaos Redux event info, scenario info, issue reports, testing not
 
 ### You
 - `/memory` — see what ChaosX remembers about you, or wipe it. ⚙️ under any answer opens your settings.
-- `/usage-data` — what ChaosX counts (anonymous daily question totals) to improve the modding tools, and how to opt out.{links}
+- `/usage-data` — what ChaosX counts (anonymous daily question totals) to improve the modding tools, and how to opt out.
+- `/link` — link your HOI4 Factory account so ChaosX can help with your setup privately; `/unlink` says how to undo it.{links}
 
 Tip: use `/ask` when you need a flexible explanation; use exact lookup commands for events, scenarios, clusters, status, and testing."""
 
