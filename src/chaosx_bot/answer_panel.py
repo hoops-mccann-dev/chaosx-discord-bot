@@ -111,18 +111,22 @@ async def followup_answer(
             anchors = []
             from .auto_scan import specific_domain_terms
 
-            anchors = specific_domain_terms(f"{question} {prompt}")
+            from .paste_guard import lookup_text
+
+            # A pasted error in the box is up to 4000 characters; retrieval reads its opening and closing lines.
+            query = f"{question} {lookup_text(prompt)}"
+            anchors = specific_domain_terms(query)
             # Same synchronous FTS as the main ask path: on the loop it stalls every interaction for seconds, and a
             # click landing in that window expires before it can be acknowledged (10062).
             try:
                 context = str(
                     await asyncio.to_thread(
-                        knowledge.public_ask_context, f"{question} {prompt}", anchors=anchors
+                        knowledge.public_ask_context, query, anchors=anchors
                     )
                 )
             except TypeError:
                 context = str(
-                    await asyncio.to_thread(knowledge.public_ask_context, f"{question} {prompt}")
+                    await asyncio.to_thread(knowledge.public_ask_context, query)
                 )
         except Exception as exc:
             print(f"[panel] follow-up context failed: {type(exc).__name__}: {exc}", flush=True)
@@ -240,6 +244,11 @@ def opens_modal(label: str) -> bool:
     return any(word in str(label).strip().lower() for word in ("check", "diagnose", "verify", "inspect"))
 
 
+# Discord's ceiling for a modal text box. The "What happens?" boxes ask members to paste error text, which a
+# 1000-character box cut off.
+PASTE_FIELD_MAX_CHARS = 4000
+
+
 def modal_spec_for(question: str) -> tuple[str, tuple[tuple[str, str, bool], ...]]:
     """Pick the questions worth asking for this topic; falls back to a generic pair."""
     lowered = (question or "").lower()
@@ -265,7 +274,8 @@ class ActionModal(discord.ui.Modal):
                 label=label[:45],
                 placeholder=placeholder[:100],
                 style=discord.TextStyle.paragraph if paragraph else discord.TextStyle.short,
-                max_length=1000 if paragraph else 120,
+                # The paragraph box asks for pasted error text: give it Discord's full modal limit.
+                max_length=PASTE_FIELD_MAX_CHARS if paragraph else 120,
                 required=True,
             )
             self.inputs.append(item)
