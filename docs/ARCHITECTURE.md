@@ -286,3 +286,24 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
   sync. `CHAOSX_PUBLIC_DOCS_ENABLED=false` turns it off.
 - Each file says it is the current public documentation and that a question it does not cover gets "I do not
   know"; `GROUNDING_RULE` already forbids filling such a gap with general knowledge.
+
+## The web assistant: one ChaosX across Discord, the site and Setup (assistant/1; 2026-12-20)
+
+- **Shape.** `assistant.AssistantServer` serves `POST /v1/assistant/messages`, `GET` and `DELETE
+  /v1/assistant/conversation` on `CHAOSX_ASSISTANT_HOST:CHAOSX_ASSISTANT_PORT` (`127.0.0.1:8789`; the accounts service
+  owns 8788). Only the accounts service calls it, with the same service token the bot reads from
+  `CHAOSX_ACCOUNTS_TOKEN_FILE`. Without that file the port is not opened. The contract is
+  `assistant-contract.md` (the accounts service forwards from `api.hoi4factory.app/api/v1/assistant/...`, adds the
+  signed-in `account_id`, the linked `discord_user_id`, `sharing` and, only when sharing is on, `support`).
+- **Same answer path.** `assistant_answer` uses `build_public_prompt`, `PUBLIC_ASK_BOUNDARY`, the same knowledge
+  context, the ask model and `sanitize_public_ask_output`. The page context (surface, page or step, app version, OS
+  family, the error code on screen) and the last 10 turns go into the prompt.
+- **One thread.** `assistant_messages` holds web messages under `account:<id>`. A linked, sharing member's Discord
+  help exchange (question, public answer and private addition) is stored under `discord:<id>` by
+  `setup_aware_followup`'s `record` hook. The conversation route joins both. Only text, surface and page are
+  stored, never the support state. Rows are deleted after 90 days, or on `DELETE`.
+- **Cost bound.** `deepseek-flash` on the bot's DeepSeek key, about $0.002 a message (an assumption: about 12k input and
+  600 output tokens). The caps are 10 an hour and 40 a day per account (`CHAOSX_ASSISTANT_HOURLY_LIMIT`,
+  `CHAOSX_ASSISTANT_DAILY_LIMIT`) and 800 a day for the service (`CHAOSX_ASSISTANT_SERVICE_DAILY_CAP`, about $1.60 a
+  day at most). Any of them at 0 turns the web chat off. A failed model call stores nothing and charges nothing.
+  Discord exchanges never count against the web caps.

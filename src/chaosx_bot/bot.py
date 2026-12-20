@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import base64
+import contextlib
 import hashlib
 import inspect
 import io
@@ -375,6 +376,7 @@ from .denial_guard import corrective_prompt, is_denial
 from . import ask_api
 from . import account_link
 from . import public_docs
+from . import assistant as web_assistant
 from . import answer_panel
 from . import banter_budget
 from . import engagement
@@ -1421,6 +1423,36 @@ async def send_private_answer(message: discord.Message, text: str) -> bool:
     return True
 
 
+async def assistant_answer(
+    bot: Any, message: str, page_context: str, history: str, support: Any
+) -> tuple[str, str]:
+    """The answer for one web assistant message. The reply is private to the signed-in user, so a shared state
+    (present only when sharing is on) may shape it directly."""
+    reference_context = await asyncio.to_thread(bot.knowledge.public_ask_context, message)
+    user_context = "\n\n".join(part for part in [page_context, support.prompt_block() if support else ""] if part)
+    prompt = build_public_prompt(
+        user_request=message,
+        guild_name="HOI4 Factory (web assistant)",
+        channel_name="private chat",
+        reference_context=reference_context,
+        conversation_context=history,
+        user_context=user_context,
+    )
+    result = await _public_model_completion(
+        bot=bot,
+        system=PUBLIC_ASK_BOUNDARY,
+        prompt=prompt,
+        model=bot.settings.ask_model,
+        reasoning_effort="low",
+        timeout_seconds=min(120, bot.settings.hermes_timeout_seconds),
+        activity_label="web assistant",
+    )
+    if not getattr(result, "ok", True) or getattr(result, "timed_out", False):
+        raise RuntimeError("model call failed")
+    output = sanitize_public_ask_output(result.stdout or "", question=message, channel_id=None)
+    return output, bot.settings.ask_model
+
+
 def _public_docs_dir(settings: Settings) -> Path:
     return Path(settings.public_docs_dir or (Path(settings.db_path).resolve().parent / public_docs.ROOT_NAME))
 
@@ -1474,10 +1506,25 @@ async def setup_aware_followup(
             note_fault=store.record if store is not None else None,
             min_members=bot.settings.linked_fault_min_members,
             hint=hint,
+            record=_discord_recorder(bot, user_id),
         )
     except Exception as exc:  # the private addition is a bonus; it must never break the answer already sent
         print(f"[account-link] follow-up failed: {type(exc).__name__}", flush=True)
         return "failed"
+
+
+def _discord_recorder(bot: Any, user_id: int) -> Any:
+    """Store a shared member's Discord help exchange in the one conversation store (assistant/1)."""
+    store = getattr(bot, "assistant_store", None)
+    if store is None:
+        return None
+
+    def record(question: str, answer: str) -> None:
+        owner = web_assistant.discord_key(user_id)
+        store.add(owner, surface="discord", role="user", text=question)
+        store.add(owner, surface="discord", role="assistant", text=answer)
+
+    return record
 
 
 def _dm_sender(user: Any) -> Any:
@@ -2473,6 +2520,24 @@ class ChaosXBot(discord.Client):
         except Exception as exc:  # noqa: BLE001 - optional, must not stop the bot
             print(f"ChaosX account link store off: {type(exc).__name__}", flush=True)
         self.public_docs_result: public_docs.RefreshResult | None = None
+        self.assistant_store: web_assistant.AssistantStore | None = None
+        self.assistant_server: web_assistant.AssistantServer | None = None
+        try:
+            self.assistant_store = web_assistant.AssistantStore(settings.db_path)
+            self.assistant_server = web_assistant.AssistantServer(
+                store=self.assistant_store,
+                token=self.accounts.token,
+                answer=self._assistant_answer,
+                limits=web_assistant.Limits(
+                    hourly=settings.assistant_hourly_limit,
+                    daily=settings.assistant_daily_limit,
+                    service_daily=settings.assistant_service_daily_cap,
+                ),
+                host=settings.assistant_host,
+                port=settings.assistant_port,
+            )
+        except Exception as exc:  # noqa: BLE001 - the web assistant is optional and must not stop the bot
+            print(f"ChaosX web assistant off: {type(exc).__name__}", flush=True)
         self.mcp_session = SharedMcpSession(settings)
         self.fault_store: tool_faults.FaultStore | None = None
         if settings.tool_faults_enabled:
@@ -3367,6 +3432,14 @@ class ChaosXBot(discord.Client):
             )
         await self.store.set_automation_destination([ISSUE_FOLLOWUP.name], "reporter DMs")
         await self.webhook_server.start()
+        if self.assistant_server is not None:
+            try:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(self.assistant_store.prune)
+                started = await self.assistant_server.start()
+                print(f"[assistant] web API {'on ' + self.settings.assistant_host + ':' + str(self.settings.assistant_port) if started else 'off: ' + (self.accounts.last_problem or 'no service token')}", flush=True)
+            except Exception as exc:  # noqa: BLE001 - a busy port must not stop the bot
+                print(f"[assistant] web API failed to start: {type(exc).__name__}: {exc}", flush=True)
         await self.update_application_description()
         register_commands(self)
         print(f"[commands] tree has {len(self.tree.get_commands())}: {sorted(c.name for c in self.tree.get_commands())}", flush=True)
@@ -3428,6 +3501,12 @@ class ChaosXBot(discord.Client):
                 print(f"[emoji] refresh failed: {type(exc).__name__}: {exc}", flush=True)
 
     # ------------------------------------------------------------------ 3D workflow forum post (doc_watch.py)
+    async def _assistant_answer(
+        self, message: str, page_context: str, history: str, support: "account_link.SupportState | None"
+    ) -> tuple[str, str]:
+        """A web assistant reply through the Discord ask path: same prompt builder, boundary, knowledge and model."""
+        return await assistant_answer(self, message, page_context, history, support)
+
     async def _doc_watch_model(self, system: str, prompt: str) -> str:
         result = await _public_model_completion(
             bot=self,
@@ -7315,6 +7394,9 @@ class ChaosXBot(discord.Client):
                 pass
         await self.mcp_session.close()
         await self.webhook_server.stop()
+        if self.assistant_server is not None:
+            with contextlib.suppress(Exception):
+                await self.assistant_server.stop()
         await super().close()
 
     async def update_application_description(self) -> None:
