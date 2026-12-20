@@ -330,6 +330,7 @@ async def setup_aware_followup(
     note_fault: Callable[[Any], None] | None = None,
     min_members: int = 3,
     hint: bool = True,
+    record: Callable[[str, str], None] | None = None,
 ) -> str:
     """After a help answer: a private, state-aware addition for a member who shared their state.
 
@@ -351,6 +352,10 @@ async def setup_aware_followup(
     if not text:
         return "skipped"
     delivered = await send_private("With your shared setup state (only you see this):\n" + text[:1800])
+    if delivered and record is not None:
+        # The member linked and shares: the exchange joins their one conversation across Discord and the web.
+        with contextlib.suppress(Exception):
+            record(question, (public_answer.strip() + "\n\n" + text[:1800]).strip())
     return "answered" if delivered else "undelivered"
 
 
