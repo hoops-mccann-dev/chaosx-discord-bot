@@ -7,6 +7,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import commit_feed
+from . import issue_drafts
 from . import social_feed
 from .cost import DEFAULT_PRICING
 
@@ -342,7 +343,27 @@ class Settings(BaseSettings):
     )
     auto_issue_enabled: bool = Field(
         default=True,
-        description="File GitHub issues autonomously when a support conversation shows a real bug (auto_issues.py)",
+        description="After a support answer, check whether the member reported a bug or an idea and draft an issue for "
+        "the owner's review (issue_drafts.py); nothing is filed without the owner",
+    )
+    issue_drafts_enabled: bool = Field(
+        default=True,
+        description="Member reports (messages and /report) become issue drafts the owner files with one click; false "
+        "turns the whole feature off",
+    )
+    issue_drafts_channel_id: int = Field(
+        default=0,
+        description="Private channel where issue drafts wait for the owner's File, Edit or Discard; 0 keeps drafts off",
+    )
+    issue_drafts_member_daily_cap: int = Field(
+        default=3, ge=0, le=50, description="Issue drafts per member per UTC day"
+    )
+    issue_drafts_daily_cap: int = Field(
+        default=20, ge=0, le=500, description="Issue drafts per UTC day for all members together"
+    )
+    issue_drafts_routes: str = Field(
+        default=issue_drafts.DEFAULT_ROUTES,
+        description="Comma-separated project=owner/repo routing table for issue drafts (keys: issue_drafts.COVERS)",
     )
     banter_channel_ids: str = Field(
         default="1396551514469699765",

@@ -394,7 +394,7 @@ from . import doc_watch
 from . import commit_feed
 from . import social_feed
 from . import topic_guides
-from . import auto_issues
+from . import issue_drafts
 from . import feedback_loop
 from .answer_panel import build_answer_panel, suggest_actions
 from .grounding import citations, is_ungrounded_refusal, unverified_citations
@@ -2196,6 +2196,19 @@ async def submit_validated_issue(
         )
     if not ai_ok:
         return False, f"AI review did not approve this report yet: {ai_reason}", None
+    if issue_drafts.readiness(bot.settings)[0]:
+        # Hoops, 2026-12-20: the bot files nothing publicly by itself. The reviewed form becomes a draft that the
+        # owner files with one click; the member gets the link then.
+        outcome = await issue_drafts.draft_from_form(
+            bot, member_id=actor_id, guild_id=guild_id, channel_id=channel_id, project_key=project.key,
+            issue_type=issue_type, title=title, description=description, steps=steps, expected=expected,
+            actual=actual, error_text=error_log_lines,
+        )
+        await bot.store.audit(actor_id=actor_id, guild_id=guild_id, channel_id=channel_id, command="issue draft",
+            summary=f"{outcome.status}: {issue_title}")
+        if outcome.status == "drafted":
+            return True, issue_drafts.REVIEW_TEXT, issue_title
+        return False, issue_drafts.form_refusal(outcome), None
     body = format_github_issue_body(
         issue_type=issue_type,
         title=title,
@@ -2283,19 +2296,6 @@ async def ai_review_issue_report(
     if line.upper().startswith("REJECTED"):
         return False, line, None
     return False, line or "AI review failed or returned an unclear result.", None
-
-
-async def comment_github_issue(repo: str, number: int, body: str) -> tuple[bool, str]:
-    proc = await asyncio.create_subprocess_exec(
-        "gh", "issue", "comment", str(int(number)), "--repo", repo, "--body", body,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await proc.communicate()
-    out = stdout.decode("utf-8", errors="replace").strip()
-    if proc.returncode == 0:
-        return True, out
-    return False, (stderr.decode("utf-8", errors="replace").strip() or out)[:500]
 
 
 async def create_github_issue(repo: str, *, title: str, body: str) -> tuple[bool, str]:
@@ -2521,7 +2521,9 @@ class ChaosXBot(discord.Client):
         self.help_center = help_center.HelpCenter()
         # Welcome DMs waiting for onboarding answers, keyed by member id (see _queue_welcome).
         self._pending_welcome: dict[int, asyncio.Task] = {}
-        self.auto_issue_limiter = auto_issues.AutoIssueLimiter()
+        # Member reports become drafts the owner files with one click (issue_drafts).
+        self.issue_draft_store = issue_drafts.DraftStore(settings.db_path)
+        self.issue_draft_questions = issue_drafts.Questions()
         self.tree = app_commands.CommandTree(self)
         self.store = Store(settings.db_path)
         self.answer_cache = AnswerCache(
@@ -3360,6 +3362,8 @@ class ChaosXBot(discord.Client):
         print("[guard] dynamic items registered — cxmod:* quick actions on moderator notices", flush=True)
         self.add_dynamic_items(community_vote.VoteButton)
         print("[vote] dynamic items registered — cxvote:* community votes on jam ideas and submissions", flush=True)
+        self.add_dynamic_items(issue_drafts.DraftButton)
+        print("[issue-drafts] dynamic items registered — cxdraft:* owner review buttons", flush=True)
         self.loop.create_task(self._watch_loop_lag())
         self._install_stall_watchdog()
         await self.store.init()
@@ -7067,9 +7071,42 @@ class ChaosXBot(discord.Client):
                 await self._record_troll_case(message, verdict)
             # Silent observers for the feedback loop: never reply, never block the answer path.
             self._observe_feedback_loop(message)
+            self._observe_issue_reports(message)
         if await handle_message_ask(self, message):
             return
         await handle_auto_scan(self, message)
+
+    def _observe_issue_reports(self, message: discord.Message) -> None:
+        """A member's message that describes a bug or an idea for a project becomes an owner-reviewed draft.
+
+        The help center and #issues are left to the support answer (``maybe_file_auto_issue``), so a report there is
+        classified once, with the answer as context. Anywhere else a cheap word gate runs before any model call.
+        """
+        try:
+            if message.guild is None or getattr(message, "webhook_id", None) or message.author.bot:
+                return
+            settings = self.settings
+            channel_id = int(getattr(message.channel, "id", 0) or 0)
+            parent_id = int(getattr(message.channel, "parent_id", 0) or 0)
+            skip = {
+                int(getattr(settings, "help_center_channel_id", 0) or 0),
+                int(getattr(settings, "issues_channel_id", 0) or 0),
+                int(getattr(settings, "issue_drafts_channel_id", 0) or 0),
+                int(getattr(settings, "moderator_channel_id", 0) or 0),
+            } - {0}
+            if channel_id in skip or parent_id in skip:
+                return
+            questions = self.issue_draft_questions
+            answering = questions.has(message.author.id, channel_id=channel_id)
+            if not answering and (
+                not issue_drafts.looks_like_report(message.content or "") or questions.cooling(message.author.id)
+            ):
+                return
+            if not issue_drafts.readiness(settings)[0]:
+                return
+            asyncio.create_task(draft_member_report(self, message, text=message.content or ""))
+        except Exception as exc:  # an observer must never break message handling
+            print(f"[issue-drafts] observer failed: {type(exc).__name__}: {exc}", flush=True)
 
     def _observe_feedback_loop(self, message: discord.Message) -> None:
         """Spot written feedback to the bot (A) and Hoops answering members in the help channels (C).
@@ -9474,161 +9511,71 @@ async def handle_help_center_message(
 
 
 async def maybe_file_auto_issue(bot: ChaosXBot, message: discord.Message, *, conversation: str, answer: str) -> None:
-    """After a support answer: file a GitHub issue when the member hit a real defect (see auto_issues)."""
+    """After a support answer: when the member reported a bug or an idea, draft an issue for the owner's review.
+
+    Nothing is filed here (Hoops, 2026-12-20: the bot files nothing publicly by itself). The draft waits in the
+    private review channel until the owner presses File (issue_drafts); with that channel unset nothing happens.
+    """
+    await draft_member_report(bot, message, text=conversation, answer=answer)
+
+
+async def _issue_draft_completion(bot: ChaosXBot, system: str, prompt: str, actor_id: int) -> str:
+    """The bot's ordinary public model call (no tools), used to classify and draft a member's report."""
+    result = await _public_model_completion(
+        bot=bot,
+        system=system,
+        prompt=prompt,
+        model=bot.settings.ask_model,
+        reasoning_effort="medium",
+        timeout_seconds=min(180, bot.settings.hermes_timeout_seconds),
+        activity_label="issue draft",
+        actor_id=actor_id,
+    )
+    return result.stdout or ""
+
+
+async def draft_member_report(
+    bot: ChaosXBot, message: discord.Message, *, text: str, answer: str = ""
+) -> issue_drafts.Outcome:
+    """Classify one public message and, when it is a report, post a draft for the owner (or ask one question)."""
     author_id = message.author.id
-    allowed, why = bot.auto_issue_limiter.allow(author_id)
-    if not allowed:
-        print(f"[auto-issue] skipped for {author_id}: {why}", flush=True)
-        return
     try:
-        result = await _public_model_completion(
-            bot=bot,
-            system=auto_issues.TRIAGE_SYSTEM,
-            prompt=auto_issues.triage_prompt(
-                conversation=conversation, answer=answer, playbook=help_center.load_playbook()
-            ),
-            model=bot.settings.ask_model,
-            reasoning_effort="medium",
-            timeout_seconds=min(180, bot.settings.hermes_timeout_seconds),
-            activity_label="auto-issue triage",
-            actor_id=author_id,
-        )
-    except Exception as exc:
-        print(f"[auto-issue] triage failed: {type(exc).__name__}: {exc}", flush=True)
-        return
-    data = auto_issues.parse_triage(result.stdout or "")
-    ok, reason = auto_issues.should_file(data)
-    print(f"[auto-issue] triage for {author_id}: file={ok} ({reason})", flush=True)
-    # Every decision is kept, so a maintainer can see why something was (not) filed (feedback_report.py).
-    await bot.store.audit(
-        actor_id=author_id,
-        guild_id=getattr(message.guild, "id", None),
-        channel_id=getattr(message.channel, "id", None),
-        command="auto issue triage",
-        summary=(
-            f"file={ok} ({reason}); project={str((data or {}).get('project') or '-')}; "
-            f"title={str((data or {}).get('title') or '-')[:120]}; ask={conversation[:160]!r}"
-        ),
-    )
-    if not ok or data is None:
-        return
-    project = projects.get(str(data.get("project")))
-    repo = bot.settings.github_repo if project.key == projects.DEFAULT_KEY else project.repo
-    kind = str(data.get("type") or "bug")
-    # Public text: the member-derived evidence is scrubbed with the shared privacy patterns, and anything the
-    # scrub cannot make safe (a token, an email) stops the filing instead of reaching a public issue.
-    data = auto_issues.scrub_evidence(data)
-    leftover = auto_issues.privacy_left(data)
-    if leftover:
-        print(f"[auto-issue] not filed: evidence still holds {', '.join(leftover)}", flush=True)
-        await bot.store.audit(actor_id=author_id, guild_id=getattr(message.guild, "id", None),
-            channel_id=getattr(message.channel, "id", None), command="auto issue refused",
-            summary=f"{project.key}: privacy ({', '.join(leftover)})")
-        return
-    title = f"[{kind.title()}] {str(data.get('title') or '').strip()[:110]}"
-    # Duplicate search: GitHub's own search with the error codes and key words first (open and closed, any age),
-    # then the similarity scan of the newest issues. Either failing closes the path: no guess, no filing.
-    searched, targeted = await search_github_issues(
-        repo, auto_issues.search_queries(data), title=title, description=str(data.get("summary") or "")
-    )
-    lookup_ok, candidates, _err = await find_similar_github_issues(
-        repo, title=title, description=str(data.get("summary") or "")
-    )
-    if not lookup_ok or not searched:
-        print("[auto-issue] duplicate lookup failed; not filing", flush=True)
-        return
-    likely = [c for c in [*targeted, *candidates] if c.score >= auto_issues.DUPLICATE_SKIP_SCORE]
-    channel_name = str(getattr(message.channel, "name", "help-center"))
-    regression_of = None
-    if likely:
-        top = max(likely, key=lambda c: c.score)
-        action = auto_issues.duplicate_action(top)
-        await bot.store.audit(
-            actor_id=author_id,
+        outcome = await issue_drafts.recognise(
+            bot,
+            text=text,
+            member_id=author_id,
             guild_id=getattr(message.guild, "id", None),
-            channel_id=getattr(message.channel, "id", None),
-            command="auto issue duplicate",
-            summary=f"{project.key}: {title} -> {repo}#{top.number} ({top.score:.2f}, {action})",
-        )
-        if action == "regression":
-            regression_of = top
-        else:
-            reply = (
-                f"This looks like a known problem, already tracked for **{project.name}**: <{top.url}>"
-                if action == "comment"
-                else f"This was reported before for **{project.name}** and closed without a change: <{top.url}>"
-            )
-            if action == "comment":
-                commented, _out = await comment_github_issue(
-                    repo, top.number, auto_issues.duplicate_comment(data, channel_name=channel_name)
-                )
-                followed = await asyncio.to_thread(
-                    feedback_loop.follow_issue, bot.settings.db_path, url_text=top.url, title=top.title,
-                    project_key=project.key, reporter_id=author_id, channel_id=getattr(message.channel, "id", None),
-                )
-                if commented:
-                    reply += " I added what you saw to it"
-                    reply += ", and I'll DM you when it is fixed." if followed else "."
-            try:
-                await message.channel.send(reply, allowed_mentions=safe_allowed_mentions())
-            except Exception:
-                pass
-            bot.auto_issue_limiter.note(author_id)
-            return
-    body = auto_issues.issue_body(
-        data,
-        reporter=getattr(message.author, "display_name", None) or str(message.author),
-        channel_name=channel_name,
-        jump_url=getattr(message, "jump_url", "") or "",
-    )
-    if regression_of is not None:
-        body = (
-            f"Possibly a regression of #{regression_of.number} ({regression_of.title}), which was closed as fixed: "
-            f"the same problem was reported again after it closed.\n\n" + body
-        )
-    created, url = await create_github_issue(repo, title=title, body=body)
-    if not created:
-        print(f"[auto-issue] create failed: {url[:200]}", flush=True)
-        return
-    bot.auto_issue_limiter.note(author_id)
-    print(f"[auto-issue] filed {url} for {author_id}", flush=True)
-    try:
-        await asyncio.to_thread(
-            feedback_loop.record_issue,
-            bot.settings.db_path,
-            url_text=url,
-            title=title,
-            project_key=project.key,
-            reporter_id=author_id,
-            channel_id=getattr(message.channel, "id", None),
-            source="auto",
+            channel_id=int(getattr(message.channel, "id", 0) or 0),
+            message_id=getattr(message, "id", None),
+            jump_url=getattr(message, "jump_url", "") or "",
+            source="message",
+            complete=lambda system, prompt, actor: _issue_draft_completion(bot, system, prompt, actor),
+            search=search_github_issues,
+            similar=find_similar_github_issues,
+            answer=answer,
+            playbook=help_center.load_playbook(),
         )
     except Exception as exc:
-        print(f"[auto-issue] could not record filed issue: {type(exc).__name__}: {exc}", flush=True)
-    try:
-        await bot.store.audit(
-            actor_id=author_id, guild_id=getattr(message.guild, "id", None), channel_id=message.channel.id,
-            command="auto issue", summary=f"{project.key}: {title} -> {url}",
-        )
-        await bot._award_contribution(
-            user_id=author_id, kind="bug_report", ref=f"auto-issue:{url}",
-            guild_id=getattr(message.guild, "id", None), channel_id=message.channel.id,
-        )
-    except Exception as exc:
-        print(f"[auto-issue] bookkeeping failed: {type(exc).__name__}: {exc}", flush=True)
-    try:
-        await message.channel.send(
-            f"I filed this as a {kind} for **{project.name}** so it gets fixed: <{url}>",
-            allowed_mentions=safe_allowed_mentions(),
-        )
-        mod_channel = bot.get_channel(int(bot.settings.moderator_channel_id or 0))
-        if mod_channel is not None:
-            await mod_channel.send(
-                f"Auto-filed from <#{message.channel.id}> (reporter <@{author_id}>): **{project.name}** — {title}\n<{url}>",
-                allowed_mentions=discord.AllowedMentions.none(),
+        print(f"[issue-drafts] recognition failed: {type(exc).__name__}: {exc}", flush=True)
+        return issue_drafts.Outcome("none", "error")
+    print(f"[issue-drafts] message from {author_id}: {outcome.status} ({outcome.reason})", flush=True)
+    if outcome.status in {"drafted", "question", "privacy", "capped"}:
+        with contextlib.suppress(Exception):
+            await bot.store.audit(
+                actor_id=author_id,
+                guild_id=getattr(message.guild, "id", None),
+                channel_id=getattr(message.channel, "id", None),
+                command="issue draft",
+                summary=f"{outcome.status}: {outcome.reason}; project={outcome.project_key or '-'}; "
+                f"draft={outcome.draft_id or '-'}",
             )
-    except Exception:
-        pass
+    if outcome.status == "question":
+        with contextlib.suppress(Exception):
+            await message.reply(
+                issue_drafts.question_text(outcome.question),
+                allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=False, replied_user=True),
+            )
+    return outcome
 
 
 # --- feedback loop: written feedback (A) ------------------------------------------------------------------------
@@ -13919,6 +13866,9 @@ class IssueFormModal(discord.ui.Modal):
             relaxed=True,
         )
         project = projects.get(project_key)
+        if ok and result == issue_drafts.REVIEW_TEXT:
+            await interaction.followup.send(result, ephemeral=True, allowed_mentions=safe_allowed_mentions())
+            return
         if ok:
             await interaction.followup.send(
                 f"Filed — **{project.name}** · `{issue_type}`: {result}\nThanks! You can follow it on GitHub.",
@@ -14327,6 +14277,55 @@ def register_commands(bot: ChaosXBot) -> None:
         if not await public_gate(interaction, settings):
             return
         await interaction.response.send_modal(EventIdeaModal(bot))
+
+    @bot.tree.command(name="report", description="Report a bug or suggest an idea for a tool, the website or the mod.")
+    @app_commands.describe(
+        kind="A bug (something is broken) or an idea (something you would like)",
+        description="What happened, or what you would like, in a sentence or two",
+        tool="Optional: what it is about, if you know",
+    )
+    @app_commands.choices(kind=[
+        app_commands.Choice(name="Bug", value="bug"),
+        app_commands.Choice(name="Idea", value="idea"),
+    ])
+    @app_commands.choices(tool=[
+        app_commands.Choice(name=projects.get(key).name[:100], value=key) for key in issue_drafts.COVERS
+    ])
+    async def chaosx_report(
+        interaction: discord.Interaction,
+        kind: app_commands.Choice[str],
+        description: app_commands.Range[str, 10, 1800],
+        tool: app_commands.Choice[str] | None = None,
+    ) -> None:
+        if not await public_gate(interaction, settings):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            outcome = await issue_drafts.recognise(
+                bot,
+                text=str(description),
+                member_id=interaction.user.id,
+                guild_id=interaction.guild_id,
+                channel_id=int(interaction.channel_id or 0),
+                message_id=None,
+                jump_url="",
+                source="report",
+                complete=lambda system, prompt, actor: _issue_draft_completion(bot, system, prompt, actor),
+                search=search_github_issues,
+                similar=find_similar_github_issues,
+                kind_hint=kind.value,
+                tool_hint=tool.value if tool else "",
+                playbook=help_center.load_playbook(),
+            )
+        except Exception as exc:
+            print(f"[issue-drafts] /report failed: {type(exc).__name__}: {exc}", flush=True)
+            outcome = issue_drafts.Outcome("none", "error")
+        await bot.store.audit(actor_id=interaction.user.id, guild_id=interaction.guild_id,
+            channel_id=interaction.channel_id, command="report",
+            summary=f"{outcome.status}: {outcome.reason}; draft={outcome.draft_id or '-'}")
+        await interaction.followup.send(
+            issue_drafts.report_reply(outcome), ephemeral=True, allowed_mentions=safe_allowed_mentions()
+        )
 
     @bot.tree.command(name="issue", description="Report a bug or request for Chaos Redux or any of the modding tools.")
     @app_commands.describe(

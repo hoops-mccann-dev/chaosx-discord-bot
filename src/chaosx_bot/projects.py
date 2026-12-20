@@ -15,7 +15,7 @@ class Project:
     key: str
     name: str
     repo: str  # owner/name on GitHub
-    kind: str  # "mod" | "tool" | "bot"
+    kind: str  # "mod" | "tool" | "bot" | "site"
     log_label: str  # what to paste for a bug/crash
     announce_releases: bool = True
 
@@ -28,6 +28,7 @@ PROJECTS: tuple[Project, ...] = (
     Project("imagegen", "hoi4-imagegen (MCP)", "klimPaskov/hoi4-imagegen-mcp", "tool", "Error text or the agent's tool output"),
     Project("comfyui-portraits", "ComfyUI HOI4 portraits", "klimPaskov/comfyui-hoi4-portraits", "tool", "ComfyUI console error text"),
     Project("agentic-modding", "Agentic HOI4 Modding (skills & workflow)", "klimPaskov/Agentic-HOI4-Modding", "tool", "Error text or what the agent did"),
+    Project("hoi4-factory", "HOI4 Factory (website and accounts)", "klimPaskov/hoi4-factory", "site", "What the page showed (or the error)", announce_releases=False),
     Project("chaosx", "ChaosX bot", "klimPaskov/chaosx-discord-bot", "bot", "What ChaosX replied (or the error)", announce_releases=False),
 )
 
