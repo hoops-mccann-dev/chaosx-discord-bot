@@ -321,7 +321,7 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
 ## The web assistant: one ChaosX across Discord, the site and Setup (assistant/1; 2026-12-20)
 
 - **Shape.** `assistant.AssistantServer` serves `POST /v1/assistant/messages`, `GET` and `DELETE
-  /v1/assistant/conversation` on `CHAOSX_ASSISTANT_HOST:CHAOSX_ASSISTANT_PORT` (`127.0.0.1:8789`; the accounts service
+  /v1/assistant/conversation`, `GET` and `POST /v1/assistant/chats` on `CHAOSX_ASSISTANT_HOST:CHAOSX_ASSISTANT_PORT` (`127.0.0.1:8789`; the accounts service
   owns 8788). Only the accounts service calls it, with the same service token the bot reads from
   `CHAOSX_ACCOUNTS_TOKEN_FILE`. Without that file the port is not opened. The contract is
   `assistant-contract.md` (the accounts service forwards from `api.hoi4factory.app/api/v1/assistant/...`, adds the
@@ -329,12 +329,24 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
 - **Same answer path.** `assistant_answer` uses `build_public_prompt`, `PUBLIC_ASK_BOUNDARY`, the same knowledge
   context, the ask model and `sanitize_public_ask_output`. The page context (surface, page or step, app version, OS
   family, the error code on screen) and the last 10 turns go into the prompt.
-- **One thread.** `assistant_messages` holds web messages under `account:<id>`. A linked, sharing member's Discord
-  help exchange (question, public answer and private addition) is stored under `discord:<id>` by
-  `setup_aware_followup`'s `record` hook. The conversation route joins both. Only text, surface and page are
-  stored, never the support state. Rows are deleted after 90 days, or on `DELETE`.
+- **Chats (2026-12-20).** Web messages belong to a chat: `assistant_chats` (`id`, `owner`, `title`, `created_at`,
+  `updated_at`) and `assistant_messages.chat_id`. Routes: `GET /v1/assistant/chats` (newest first, with title,
+  `updated_at`, `message_count`, and the caller's `limits`), `POST /v1/assistant/chats` (a new empty chat, 201; the
+  newest chat is reused while still empty), `GET`/`DELETE /v1/assistant/conversation?chat_id=` (one chat's messages, or
+  delete one chat) and `chat_id` in `POST /v1/assistant/messages`. The title is the first question, at most 60
+  characters. A chat id of another account is 404 `chat_not_found`, a malformed one 400. The model sees only the chat's
+  own history. Without `chat_id` a message goes to the most recent chat (one is created when there is none), and the
+  conversation routes keep the single-thread behaviour below, so older widgets keep working. Messages stored before
+  chats existed became one chat per account at the first start.
+- **One thread (no chat id).** `assistant_messages` holds web messages under `account:<id>`. A linked, sharing member's
+  Discord help exchange (question, public answer and private addition) is stored under `discord:<id>` by
+  `setup_aware_followup`'s `record` hook, outside any chat. The conversation route without `chat_id` joins every web
+  chat and those exchanges; `DELETE` without `chat_id` clears all of it. Only text, surface and page are stored, never
+  the support state. Rows are deleted after 90 days, or on `DELETE`.
 - **Cost bound.** `deepseek-flash` on the bot's DeepSeek key, about $0.002 a message (an assumption: about 12k input and
-  600 output tokens). The caps are 10 an hour and 40 a day per account (`CHAOSX_ASSISTANT_HOURLY_LIMIT`,
-  `CHAOSX_ASSISTANT_DAILY_LIMIT`) and 800 a day for the service (`CHAOSX_ASSISTANT_SERVICE_DAILY_CAP`, about $1.60 a
-  day at most). Any of them at 0 turns the web chat off. A failed model call stores nothing and charges nothing.
-  Discord exchanges never count against the web caps.
+  600 output tokens). The caps are 8 a day per account in the app and on the website (`CHAOSX_ASSISTANT_DAILY_LIMIT`),
+  an hourly limit that defaults to the same number so it never fires first (`CHAOSX_ASSISTANT_HOURLY_LIMIT`), and 800 a
+  day for the service (`CHAOSX_ASSISTANT_SERVICE_DAILY_CAP`, about $1.60 a day at most). Any of them at 0 turns the web
+  chat off. The `daily_cap` refusal names the configured number, says Discord is unlimited and carries `invite_url`;
+  every answer and list carries `limits` (`hour_left`, `day_left`, `daily`). A failed model call stores nothing and
+  charges nothing. Discord exchanges never count against the web caps.
