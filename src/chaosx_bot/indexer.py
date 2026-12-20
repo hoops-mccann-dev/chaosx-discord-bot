@@ -186,8 +186,71 @@ def index_commit(
         else:
             parts.append("qoder:mtime:" + f"{_qoder_latest_mtime(qoder_path):.3f}")
     for name, root in extra_roots or []:
-        parts.append(f"tooling:{name}:{_latest_tooling_mtime([(name, root)]):.3f}")
+        parts.append(f"tooling:{name}:{_tooling_root_mtime(root):.3f}")
     return "|".join(parts)
+
+
+# A tooling root's newest-mtime walk costs ~1 s per clone on the 1 GB host (~5 s for all of them), and the
+# freshness check runs it every minute. For a git checkout the walk can only produce a new value after git state
+# changes (a pull or reset rewrites the index, an edit shows in `git status`), so the last value is reused until
+# the checkout's signature moves, and re-walked at least every TOOLING_MTIME_MAX_AGE_SECONDS as a safety net for
+# ignored-but-indexable files.
+TOOLING_MTIME_MAX_AGE_SECONDS = 3600.0
+_TOOLING_MTIME_MEMO: dict[str, tuple[tuple, float, float]] = {}
+
+
+def _git_checkout_signature(root: Path) -> tuple | None:
+    """HEAD, index mtime and working-tree status of a git checkout; None when `root` is not one."""
+    git_dir = root / ".git"
+    if not git_dir.is_dir():
+        return None
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30
+        )
+        status = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(root), "status", "--porcelain", "-z", "--untracked-files=all"],
+            capture_output=True,
+            timeout=60,
+        )
+        index_mtime = (git_dir / "index").stat().st_mtime_ns
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if head.returncode != 0 or status.returncode != 0:
+        return None
+    # A file that is already modified or untracked keeps the same status line when edited again, so the
+    # signature also carries the mtimes of the files git lists.
+    changed_mtimes: list[int] = []
+    for entry in status.stdout.split(b"\0"):
+        name = entry[3:] if len(entry) > 3 and entry[2:3] == b" " else entry
+        if not name:
+            continue
+        try:
+            changed_mtimes.append((root / os.fsdecode(name)).stat().st_mtime_ns)
+        except (OSError, ValueError):
+            continue
+    return (
+        head.stdout.strip(),
+        index_mtime,
+        hashlib.sha256(status.stdout).hexdigest(),
+        max(changed_mtimes, default=0),
+    )
+
+
+def _tooling_root_mtime(root: Path) -> float:
+    """`_latest_tooling_mtime` for one root, memoised on the checkout's git signature."""
+    root = Path(root)
+    signature = _git_checkout_signature(root)
+    if signature is None:
+        return _latest_tooling_mtime([(root.name, root)])
+    key = str(root.resolve())
+    now = time()
+    memo = _TOOLING_MTIME_MEMO.get(key)
+    if memo is not None and memo[0] == signature and now - memo[2] < TOOLING_MTIME_MAX_AGE_SECONDS:
+        return memo[1]
+    value = _latest_tooling_mtime([(root.name, root)])
+    _TOOLING_MTIME_MEMO[key] = (signature, value, now)
+    return value
 
 
 def _qoder_latest_mtime(qoder_path: Path) -> float:

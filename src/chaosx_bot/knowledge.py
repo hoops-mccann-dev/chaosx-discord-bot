@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import dataclasses
+import json
 import logging
+import os
 import re
 import time
 import sqlite3
@@ -9,6 +12,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from .formatting import block, bullets, heading, section, small
 from .vault_index import refresh_vault_indexes, vault_indexes_are_stale
@@ -60,6 +64,10 @@ INDEX_FRESHNESS_CHECK_SECONDS = 60.0
 # fingerprint, so uncommitted working-tree edits appear within this window
 # while commands never pay for the walk.
 FULL_FRESHNESS_CHECK_SECONDS = 300.0
+# A public answer must never wait for the capability catalog to be rebuilt (reading every tooling file took ~90 s
+# on the 1 GB host after a tooling pull). A stale catalog is served while the rebuild runs on a thread; only the
+# very first build, with nothing cached in memory or on disk, is waited for, and only this long.
+CAPABILITY_FIRST_BUILD_WAIT_SECONDS = 8.0
 
 
 def _fuzzy_name_row(conn, table: str, value: str):
@@ -105,6 +113,8 @@ class Knowledge:
     _refresh_thread: Any = field(default=None, init=False, repr=False, compare=False)
     _refresh_error: BaseException | None = field(default=None, init=False, repr=False, compare=False)
     _capabilities: Any = field(default=None, init=False, repr=False, compare=False)
+    _capability_build: Any = field(default=None, init=False, repr=False, compare=False)
+    _warm_started: bool = field(default=False, init=False, repr=False, compare=False)
 
     def ensure_index(self) -> None:
         now = datetime.now(tz=timezone.utc).timestamp()
@@ -121,6 +131,7 @@ class Knowledge:
             # lookup can return content.
             self._ensure_index_sync()
             return
+        self._start_warmup()
         if self._refresh_in_flight:
             return
         object.__setattr__(self, "_refresh_in_flight", True)
@@ -165,8 +176,36 @@ class Knowledge:
         print(f"[index] refreshed tooling roots {[n for n, _ in changed]}: {written} docs", flush=True)
         return [name for name, _root in changed]
 
+    def _start_warmup(self) -> None:
+        """Load what every public answer needs (doc map, capability catalog) once, off the request path."""
+        if self._warm_started:
+            return
+        object.__setattr__(self, "_warm_started", True)
+        threading.Thread(target=self._warmup_worker, name="chaosx-knowledge-warmup", daemon=True).start()
+
+    def _warmup_worker(self) -> None:
+        started = time.monotonic()
+        try:
+            conn = connect(self.db_path)
+            try:
+                docs = _public_doc_map(conn, self.db_path)
+            finally:
+                conn.close()
+            self.capabilities()
+            print(
+                f"[knowledge] warm: {len(docs.docs)} docs mapped in {time.monotonic() - started:.1f}s",
+                flush=True,
+            )
+        except Exception as exc:  # warming is an optimisation; a lookup still loads what it needs itself
+            print(f"[knowledge] warm-up skipped: {type(exc).__name__}: {exc}", flush=True)
+
     def capabilities(self) -> list:
-        """The capability catalog for the tooling roots, rebuilt when any root's revision changes."""
+        """The capability catalog for the tooling roots, rebuilt when any root's revision changes.
+
+        Never blocks an answer on a rebuild: a changed revision starts a background build and the previous catalog
+        (in memory, or persisted beside the database across restarts) is served until it finishes. Only when no
+        catalog exists at all does a caller wait, for at most ``CAPABILITY_FIRST_BUILD_WAIT_SECONDS``.
+        """
         roots = [(name, Path(root)) for name, root in (self.extra_roots or [])]
         if not roots:
             return []
@@ -175,13 +214,77 @@ class Knowledge:
         if cached and now - cached[0] < 60:
             return cached[2]
         revisions = {name: capability_catalog.root_revision(root) for name, root in roots}
+        if cached is None:
+            cached = self._load_persisted_capabilities()
+            if cached is not None:
+                object.__setattr__(self, "_capabilities", cached)
         if cached and cached[1] == revisions:
             object.__setattr__(self, "_capabilities", (now, revisions, cached[2], cached[3]))
             return cached[2]
-        catalog = capability_catalog.build_catalog(roots)
+        build = self._start_capability_build(roots, revisions)
+        if cached:
+            return cached[2]
+        build.join(CAPABILITY_FIRST_BUILD_WAIT_SECONDS)
+        fresh = getattr(self, "_capabilities", None)
+        return fresh[2] if fresh else []
+
+    def _start_capability_build(self, roots: list[tuple[str, Path]], revisions: dict[str, str]) -> threading.Thread:
+        with _CAPABILITY_BUILD_LOCK:
+            running = getattr(self, "_capability_build", None)
+            if running is not None and running.is_alive():
+                return running
+            thread = threading.Thread(
+                target=self._build_capabilities,
+                args=(roots, revisions),
+                name="chaosx-capability-catalog",
+                daemon=True,
+            )
+            object.__setattr__(self, "_capability_build", thread)
+            thread.start()
+            return thread
+
+    def _build_capabilities(self, roots: list[tuple[str, Path]], revisions: dict[str, str]) -> None:
+        try:
+            catalog = capability_catalog.build_catalog(roots)
+        except Exception as exc:  # keep serving the previous catalog
+            print(f"[capabilities] rebuild failed: {type(exc).__name__}: {exc}", flush=True)
+            return
         dates = {name: rev.split(" ", 1)[1] for name, rev in revisions.items() if " " in rev}
-        object.__setattr__(self, "_capabilities", (now, revisions, catalog, dates))
-        return catalog
+        object.__setattr__(self, "_capabilities", (time.time(), revisions, catalog, dates))
+        self._persist_capabilities(revisions, catalog, dates)
+
+    def _capability_cache_path(self) -> Path:
+        return Path(f"{self.db_path}.capabilities.json")
+
+    def _persist_capabilities(self, revisions: dict[str, str], catalog: list, dates: dict[str, str]) -> None:
+        path = self._capability_cache_path()
+        try:
+            payload = {
+                "version": 1,
+                "revisions": revisions,
+                "dates": dates,
+                "entries": [dataclasses.asdict(entry) for entry in catalog],
+            }
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception as exc:  # a cache that cannot be written only costs a rebuild after a restart
+            print(f"[capabilities] could not persist catalog: {type(exc).__name__}: {exc}", flush=True)
+
+    def _load_persisted_capabilities(self):
+        path = self._capability_cache_path()
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if payload.get("version") != 1:
+                return None
+            catalog = [capability_catalog.Capability(**entry) for entry in payload["entries"]]
+            # Timestamp 0: the revisions are re-checked on the next call, so a stale file starts a rebuild.
+            return (0.0, dict(payload["revisions"]), catalog, dict(payload.get("dates") or {}))
+        except FileNotFoundError:
+            return None
+        except Exception as exc:
+            print(f"[capabilities] ignoring unreadable catalog cache: {type(exc).__name__}: {exc}", flush=True)
+            return None
 
     def capability_context(self, query: str, limit: int = 6) -> str:
         try:
@@ -235,7 +338,10 @@ class Knowledge:
         catalog_root = self.catalog_repo or self.repo
         current_catalog_fingerprint = catalog_fingerprint(catalog_root)
         latest_source_mtime = 0.0
-        if now - self._last_full_freshness >= FULL_FRESHNESS_CHECK_SECONDS:
+        # The full walk (~40k files through pathlib, close to a minute of CPU on the 1 GB host) only matters when
+        # this host may rebuild: with autorebuild off, a moved mtime can trigger nothing — the tooling refresh
+        # below is driven by the commit fingerprint alone — so the walk would only compete with answers.
+        if self.autorebuild and now - self._last_full_freshness >= FULL_FRESHNESS_CHECK_SECONDS:
             latest_source_mtime = max(
                 _latest_indexable_mtime(self.repo),
                 _latest_vault_indexable_mtime(self.vault_path),
@@ -531,7 +637,17 @@ class Knowledge:
         self.ensure_index()
         # Retrieval costs seconds on a 27k-document index; the same question asked twice should not pay twice,
         # and a quick action re-asks the original question with a prompt appended, so repeats are common.
-        cache_key = (str(self.db_path), query.strip().casefold(), limit, bool(include_sources), tuple(anchors or ()))
+        # The index fingerprint is part of the key, so a rebuild (including the nightly one run by another
+        # process) never serves context from the previous corpus.
+        conn = connect(self.db_path)
+        try:
+            fingerprint = _public_doc_map(conn, self.db_path).fingerprint
+        finally:
+            conn.close()
+        cache_key = (
+            str(self.db_path), fingerprint, query.strip().casefold(), limit, bool(include_sources),
+            tuple(anchors or ()),
+        )
         cached = _ASK_CONTEXT_CACHE.get(cache_key)
         if cached is not None:
             return cached
@@ -614,9 +730,20 @@ class Knowledge:
             return ""
         conn = connect(self.db_path)
         try:
-            rows = conn.execute(
-                "SELECT path, content FROM source_docs WHERE path LIKE 'vault/Systems/%'"
-            ).fetchall()
+            # The path filter runs on the doc map: `path LIKE 'vault/Systems/%'` cannot use the path index
+            # (LIKE is case-insensitive) and scanned the whole document table, ~110 MB cold on the host.
+            docs = _public_doc_map(conn, self.db_path)
+            ids = [
+                doc_id for doc_id, (path, _cls) in docs.docs.items() if _sql_like("vault/Systems/%", path)
+            ]
+            rows = (
+                conn.execute(
+                    f"SELECT path, content FROM source_docs WHERE id IN ({', '.join('?' for _ in ids)}) ORDER BY id",
+                    ids,
+                ).fetchall()
+                if ids
+                else []
+            )
         finally:
             conn.close()
         scored: list[tuple[int, str]] = []
@@ -735,9 +862,12 @@ class Knowledge:
 
         # 1. Phrases, longest first: "zombie outbreak" before its individual words. FTS snippets
         #    window around the matched terms, which is what the answering model actually needs.
+        #    `take` adds nothing once the answer is full, so a query whose rows could not be used is not run.
         if len(base_terms) >= 2:
             for size in range(min(4, len(base_terms)), 1, -1):
                 for start in range(0, len(base_terms) - size + 1):
+                    if len(rows) >= limit:
+                        break
                     phrase = '"' + " ".join(base_terms[start : start + size]) + '"'
                     take(self._public_ask_fts_rows(phrase, limit, server_question=server_q))
                 if len(rows) >= limit:
@@ -754,10 +884,12 @@ class Knowledge:
         #    this must never displace a matched-region snippet above.
         if len(rows) < limit:
             take(self._public_ask_path_rows(terms, max(2, limit // 2)))
-        # 4. Guaranteed baseline.
-        take(self._public_ask_fts_rows(PUBLIC_ASK_DIGEST_QUERY, limit), per_source_cap=1)
-        if not rows:  # never hand the answerer an empty context
-            take(self._public_ask_fts_rows(PUBLIC_ASK_DIGEST_QUERY, limit), per_source_cap=0)
+        # 4. Guaranteed baseline — only when the stages above left gaps (it matches most of the corpus).
+        if len(rows) < limit:
+            digest = self._public_ask_fts_rows(PUBLIC_ASK_DIGEST_QUERY, limit)
+            take(digest, per_source_cap=1)
+            if not rows:  # never hand the answerer an empty context
+                take(digest, per_source_cap=0)
         return rows
 
     def commit_sha(self) -> str:
@@ -799,98 +931,72 @@ class Knowledge:
         return self._public_ask_ranked_rows(query, limit)
 
     def _public_ask_path_rows(self, terms: list[str], limit: int) -> list[tuple]:
-        """Documents whose path/filename contains the query terms, best overlap first."""
+        """Documents whose path/filename contains the query terms, best overlap first.
+
+        The path test runs on the in-memory doc map (it used to scan every row of the document table, ~110 MB on
+        the host's cold disk); only the returned rows are read, for their excerpt.
+        """
         if not terms:
             return []
         conn = connect(self.db_path)
         try:
-            vault_allow = " OR ".join(
-                f"d.path LIKE 'vault/{root}/%'" for root in sorted(VAULT_ALLOWED_ROOTS)
-            )
-            score = " + ".join(
-                f"(CASE WHEN d.path LIKE ? THEN {_term_weight(t)} ELSE 0 END)" for t in terms
-            )
-            likes = " OR ".join("d.path LIKE ?" for _ in terms)
+            docs = _public_doc_map(conn, self.db_path)
+            patterns = [(f"%{t}%", _term_weight(t)) for t in terms]
+            scored: list[tuple[int, int]] = []
+            for doc_id, (path, _source_class) in docs.docs.items():  # ascending id, as the table scan was
+                if doc_id in docs.excluded:
+                    continue
+                score = 0
+                matched = False
+                for pattern, weight in patterns:
+                    if _sql_like(pattern, path):
+                        score += weight
+                        matched = True
+                if matched:
+                    scored.append((-score, doc_id))
+            scored.sort(key=lambda item: item[0])  # stable: ties keep table (id) order, as the scan did
+            chosen = scored[: max(4, limit * 2)]
+            if not chosen:
+                return []
             window_term = max(terms, key=len).lower()
-            params: list = [window_term]
-            params += [f"%{t}%" for t in terms]      # score CASE expressions
-            params += [f"%{t}%" for t in terms]      # WHERE ... LIKE
-            params += sorted(PUBLIC_ASK_EXCLUDED_SOURCE_CLASSES)
-            params.append(max(4, limit * 2))
-            return conn.execute(
-                f"""
-                SELECT d.path, d.source_class,
-                       substr(
-                           replace(replace(d.content, char(10), ' '), char(13), ' '),
-                           max(1, instr(lower(d.content), ?) - 300),
-                           700
-                       ) AS snip,
-                       -({score}) AS rank
-                FROM source_docs d
-                WHERE ({likes})
-                  AND d.source_class NOT IN ({", ".join("?" for _ in PUBLIC_ASK_EXCLUDED_SOURCE_CLASSES)})
-                  AND NOT (
-                      d.path LIKE 'vault/%'
-                      AND NOT ({vault_allow})
-                  )
-                ORDER BY rank
-                LIMIT ?
-                """,
-                params,
-            ).fetchall()
+            ids = [doc_id for _rank, doc_id in chosen]
+            snips = dict(
+                conn.execute(
+                    f"""
+                    SELECT id,
+                           substr(
+                               replace(replace(content, char(10), ' '), char(13), ' '),
+                               max(1, instr(lower(content), ?) - 300),
+                               700
+                           )
+                    FROM source_docs WHERE id IN ({", ".join("?" for _ in ids)})
+                    """,
+                    (window_term, *ids),
+                ).fetchall()
+            )
         finally:
             conn.close()
+        return [
+            (docs.docs[doc_id][0], docs.docs[doc_id][1], snips.get(doc_id, ""), rank)
+            for rank, doc_id in chosen
+            if doc_id in snips
+        ]
 
     def _public_ask_fts_rows(self, safe_query: str, limit: int, *, server_question: bool = False) -> list[tuple]:
         conn = connect(self.db_path)
         try:
-            vault_allow = " OR ".join(
-                f"d.path LIKE 'vault/{root}/%'" for root in sorted(VAULT_ALLOWED_ROOTS)
-            )
-            # Two stages: let FTS cut the match set down with plain bm25 first, then apply the path weighting to
-            # that small window. Ordering the whole match set by a CASE expression made every question touch
-            # ~27k documents and took 12s, which is long enough to expire the interaction that asked for it.
-            return conn.execute(
-                f"""
-                SELECT path, source_class, snip, rank FROM (
-                    SELECT d.path AS path, d.source_class AS source_class,
-                           snippet(source_docs_fts, 2, '', '', ' … ', 90) AS snip,
-                           bm25(source_docs_fts) AS rank
-                    FROM source_docs_fts
-                    JOIN source_docs d ON d.id = source_docs_fts.rowid
-                    WHERE source_docs_fts MATCH ?
-                      AND d.source_class NOT IN ({", ".join("?" for _ in PUBLIC_ASK_EXCLUDED_SOURCE_CLASSES)})
-                      AND NOT (
-                          d.path LIKE 'vault/%'
-                          AND NOT ({vault_allow})
-                      )
-                    ORDER BY bm25(source_docs_fts)
-                    LIMIT ?
-                )
-                ORDER BY rank - CASE
-                            -- A question about the server/bot itself is answered by the systems notes, not by
-                            -- an event spec that happens to mention "chaos tiers" in passing.
-                            WHEN ? = 1 AND path LIKE 'vault/Systems/%' THEN 3.0
-                            -- curated vault knowledge answers questions; plans/handoffs and test
-                            -- baselines merely repeat project words and used to win on that alone
-                            WHEN path LIKE 'vault/%' THEN 3.0
-                            WHEN path LIKE 'qoder/%' THEN 1.5
-                            ELSE 0.0
-                         END
-                LIMIT ?
-                """,
-                # Placeholders bind in SQL text order: the inner LIMIT comes before the outer CASE flag.
-                # Swapped, the inner LIMIT was 0 (or 1) and FTS retrieval for public asks returned nothing.
-                (
-                    safe_query,
-                    *sorted(PUBLIC_ASK_EXCLUDED_SOURCE_CLASSES),
-                    max(limit * 6, 60),
-                    1 if server_question else 0,
-                    limit,
-                ),
-            ).fetchall()
+            docs = _public_doc_map(conn, self.db_path)
+            cache_key = (str(self.db_path), docs.fingerprint, safe_query, limit, bool(server_question))
+            cached = _FTS_ROWS_CACHE.get(cache_key)
+            if cached is not None:
+                return list(cached)
+            rows = _fts_ranked_public_rows(conn, docs, safe_query, limit, bool(server_question))
         finally:
             conn.close()
+        if len(_FTS_ROWS_CACHE) > 512:
+            _FTS_ROWS_CACHE.clear()
+        _FTS_ROWS_CACHE[cache_key] = rows
+        return list(rows)
 
     def resolve_event_id(self, event: str) -> int | None:
         """Resolve a public event ID/name query to its numeric catalog ID."""
@@ -1384,6 +1490,191 @@ _QUERY_STOPWORDS = {
 
 
 _ASK_CONTEXT_CACHE: dict[tuple, str] = {}
+_CAPABILITY_BUILD_LOCK = threading.Lock()
+
+
+# --- Public-ask retrieval without touching the document table -------------------------------------------------
+#
+# Measured on the 1 GB host (slow network block volume, ~170 random 4 KiB reads/s, ~550 MB page cache, 1.4 GB DB):
+# the old public-ask query joined every FTS match to `source_docs` to filter it and computed `snippet()` for every
+# match before ORDER BY ... LIMIT. A six-term OR query matched ~26k documents, so it read ~105 MB of document pages
+# (59 s cold, and still 70 s "warm" because that much never stays cached); the fixed digest query read ~180 MB
+# (121 s) on every question. FTS alone - rowid + bm25 - reads ~3 MB for the same query (2 s cold, 0.6 s warm).
+# So ranking now runs on the FTS index only; the path/source-class filter and the path weighting are applied in
+# Python from an in-memory id -> (path, source_class) map loaded from the two covering indexes (a few MB), and the
+# document text is read only for the handful of rows an answer actually uses. The row order is the same: the
+# filter, the window size and the CASE weighting are the SQL ones, evaluated with SQLite's LIKE semantics.
+
+
+@dataclass(frozen=True)
+class _DocMap:
+    fingerprint: tuple
+    docs: dict  # id -> (path, source_class), ascending id order
+    # ids a public answer may not use (PUBLIC_ASK_EXCLUDED_SOURCE_CLASSES / vault allowlist). Stored as the
+    # exclusion because it is a handful of ids, where the allowed set is the whole corpus (memory on a 1 GB host).
+    excluded: frozenset
+
+    def is_public(self, doc_id: int) -> bool:
+        return doc_id in self.docs and doc_id not in self.excluded
+
+
+_DOC_MAPS: dict[str, _DocMap] = {}
+_DOC_MAP_LOCK = threading.Lock()
+_FTS_ROWS_CACHE: dict[tuple, list[tuple]] = {}
+_LIKE_RE_CACHE: dict[str, re.Pattern] = {}
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _sql_like(pattern: str, text: str) -> bool:
+    """``text LIKE pattern`` exactly as SQLite evaluates it: ASCII-only case folding, ``%``/``_`` wildcards."""
+    if "_" not in pattern:
+        lowered_pattern = pattern.translate(_ASCII_LOWER)
+        lowered_text = text.translate(_ASCII_LOWER)
+        pieces = lowered_pattern.split("%")
+        if len(pieces) == 1:
+            return lowered_text == lowered_pattern
+        if not lowered_text.startswith(pieces[0]) or not lowered_text.endswith(pieces[-1]):
+            return False
+        position = len(pieces[0])
+        end = len(lowered_text) - len(pieces[-1])
+        if position > end:
+            return False
+        for piece in pieces[1:-1]:
+            found = lowered_text.find(piece, position, end)
+            if found < 0:
+                return False
+            position = found + len(piece)
+        return True
+    regex = _LIKE_RE_CACHE.get(pattern)
+    if regex is None:
+        body = "".join(".*" if ch == "%" else "." if ch == "_" else re.escape(ch) for ch in pattern)
+        regex = re.compile(body, re.IGNORECASE | re.ASCII | re.DOTALL)
+        if len(_LIKE_RE_CACHE) > 512:
+            _LIKE_RE_CACHE.clear()
+        _LIKE_RE_CACHE[pattern] = regex
+    return regex.fullmatch(text) is not None
+
+
+def _public_ask_allowed(path: str, source_class: str) -> bool:
+    """The public-ask WHERE clause: excluded source classes and vault folders outside the allowlist are out."""
+    if source_class in PUBLIC_ASK_EXCLUDED_SOURCE_CLASSES:
+        return False
+    if _sql_like("vault/%", path) and not any(
+        _sql_like(f"vault/{root}/%", path) for root in sorted(VAULT_ALLOWED_ROOTS)
+    ):
+        return False
+    return True
+
+
+def _public_ask_weight(path: str, server_question: bool) -> float:
+    """The path boost subtracted from bm25 (lower is better), same order of WHEN branches as before."""
+    # A question about the server/bot itself is answered by the systems notes, not by an event spec that happens
+    # to mention "chaos tiers" in passing; curated vault knowledge answers questions, while plans/handoffs and
+    # test baselines merely repeat project words and used to win on that alone.
+    if server_question and _sql_like("vault/Systems/%", path):
+        return 3.0
+    if _sql_like("vault/%", path):
+        return 3.0
+    if _sql_like("qoder/%", path):
+        return 1.5
+    return 0.0
+
+
+def _index_fingerprint(conn: sqlite3.Connection) -> tuple:
+    """Changes whenever the indexed corpus does: a rebuild, a tooling refresh, any insert.
+
+    Every writer (rebuild, tooling refresh) stamps `index_meta`, and ids are AUTOINCREMENT, so a new document
+    always raises MAX(id) (an O(log n) lookup). A deletion that slipped past both would only leave an id in the map
+    that FTS can no longer return, which is harmless.
+    """
+    meta = tuple(
+        conn.execute(
+            "SELECT key, value FROM index_meta WHERE key IN "
+            "('commit_sha', 'indexed_at', 'doc_count', 'tooling_refreshed_at', 'schema_version') ORDER BY key"
+        ).fetchall()
+    )
+    top = conn.execute("SELECT MAX(id) FROM source_docs").fetchone()[0]
+    return (meta, top)
+
+
+def _public_doc_map(conn: sqlite3.Connection, db_path: Path) -> _DocMap:
+    """id -> (path, source_class) for every indexed document, rebuilt only when the index fingerprint moves.
+
+    Read from the path and source-class indexes, which cover these columns: a few MB instead of one table page per
+    document.
+    """
+    fingerprint = _index_fingerprint(conn)
+    key = str(db_path)
+    current = _DOC_MAPS.get(key)
+    if current is not None and current.fingerprint == fingerprint:
+        return current
+    with _DOC_MAP_LOCK:
+        current = _DOC_MAPS.get(key)
+        if current is not None and current.fingerprint == fingerprint:
+            return current
+        interned: dict[str, str] = {}
+        try:
+            classes = {
+                doc_id: interned.setdefault(source_class, source_class)
+                for doc_id, source_class in conn.execute(
+                    "SELECT id, source_class FROM source_docs INDEXED BY idx_source_docs_class"
+                )
+            }
+            path_rows = conn.execute("SELECT id, path FROM source_docs INDEXED BY idx_source_docs_path ORDER BY id")
+        except sqlite3.OperationalError:  # an index went missing: correct, only slower
+            classes = {
+                doc_id: interned.setdefault(source_class, source_class)
+                for doc_id, source_class in conn.execute("SELECT id, source_class FROM source_docs")
+            }
+            path_rows = conn.execute("SELECT id, path FROM source_docs ORDER BY id")
+        docs: dict[int, tuple[str, str]] = {}
+        excluded: set[int] = set()
+        for doc_id, path in path_rows:
+            source_class = classes.get(doc_id)
+            if source_class is None:
+                continue
+            docs[doc_id] = (path, source_class)
+            if not _public_ask_allowed(path, source_class):
+                excluded.add(doc_id)
+        del classes
+        current = _DocMap(fingerprint=fingerprint, docs=docs, excluded=frozenset(excluded))
+        _DOC_MAPS[key] = current
+        # Ranked rows cached for the previous corpus are no longer valid.
+        for cache_key in [k for k in _FTS_ROWS_CACHE if k[0] == key]:
+            _FTS_ROWS_CACHE.pop(cache_key, None)
+        return current
+
+
+def _fts_ranked_public_rows(
+    conn: sqlite3.Connection, docs: _DocMap, safe_query: str, limit: int, server_question: bool
+) -> list[tuple]:
+    """The public-ask FTS stage: (path, source_class, snippet, rank), best first.
+
+    Equivalent to the former single statement - the bm25-ordered window of ``max(limit * 6, 60)`` public matches,
+    re-ordered by ``rank - path weight`` and cut to ``limit`` - but the window is taken from FTS rowids, so no
+    document row and no document text is read. The snippet column is empty: answers are built from
+    ``_excerpt_for_terms``, which reads the full text of the few rows that are kept.
+    """
+    window = max(limit * 6, 60)
+    picked: list[tuple[str, str, float]] = []
+    cursor = conn.execute(
+        "SELECT rowid, bm25(source_docs_fts) FROM source_docs_fts WHERE source_docs_fts MATCH ? "
+        "ORDER BY bm25(source_docs_fts)",
+        (safe_query,),
+    )
+    for rowid, rank in cursor:
+        if rowid in docs.excluded:
+            continue
+        doc = docs.docs.get(rowid)
+        if doc is None:  # an FTS row without a document: the old JOIN dropped it too
+            continue
+        path, source_class = doc
+        picked.append((path, source_class, rank))
+        if len(picked) >= window:
+            break
+    cursor.close()
+    picked.sort(key=lambda row: row[2] - _public_ask_weight(row[0], server_question))
+    return [(path, source_class, "", rank) for path, source_class, rank in picked[:limit]]
 
 
 def _fts_query(query: str) -> str:
