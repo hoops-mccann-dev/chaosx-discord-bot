@@ -99,58 +99,40 @@ def test_follower_hears_when_the_issue_is_fixed(tmp_path: Path):
     assert sent == []  # once each
 
 
-def test_bot_comments_on_an_open_duplicate_and_the_member_follows(monkeypatch, tmp_path: Path):
+def test_a_support_answer_never_files_or_comments_by_itself(monkeypatch, tmp_path: Path):
+    """Hoops, 2026-12-20: nothing reaches GitHub without the owner. With the review channel unset, a support answer
+    that shows a real bug makes no issue, no comment and no channel post (the draft path is in test_issue_drafts)."""
     from chaosx_bot import bot as bot_module
 
-    calls: dict[str, list] = {"comment": [], "create": [], "channel": []}
-    open_issue = issue_duplicates.SimilarGitHubIssue(5, "focus_render refuses", "", "https://github.com/klimPaskov/hoi4-agent-tools/issues/5", "OPEN", 0.95)
+    calls: list[str] = []
 
-    async def completion(**kwargs):
-        return SimpleNamespace(stdout=json.dumps(EVIDENCE))
-
-    async def search(repo, queries, **kwargs):
-        return True, [open_issue]
-
-    async def similar(repo, **kwargs):
-        return True, [], ""
-
-    async def comment(repo, number, body):
-        calls["comment"].append(body)
+    async def forbidden(*args, **kwargs):
+        calls.append("github")
         return True, ""
 
-    async def create(repo, **kwargs):
-        calls["create"].append(kwargs)
-        return True, "https://github.com/x/y/issues/99"
+    async def completion(**kwargs):
+        calls.append("model")
+        return SimpleNamespace(stdout=json.dumps(EVIDENCE))
 
     monkeypatch.setattr(bot_module, "_public_model_completion", completion)
-    monkeypatch.setattr(bot_module, "search_github_issues", search)
-    monkeypatch.setattr(bot_module, "find_similar_github_issues", similar)
-    monkeypatch.setattr(bot_module, "comment_github_issue", comment)
-    monkeypatch.setattr(bot_module, "create_github_issue", create)
-    monkeypatch.setattr(bot_module.help_center, "load_playbook", lambda: "")
+    monkeypatch.setattr(bot_module, "create_github_issue", forbidden)
 
     class Channel:
         id = 1
         name = "help-center"
 
         async def send(self, text, **kwargs):
-            calls["channel"].append(text)
+            calls.append("channel")
 
     async def audit(**kwargs):
         return None
 
     fake_bot = SimpleNamespace(
-        auto_issue_limiter=auto_issues.AutoIssueLimiter(),
-        settings=SimpleNamespace(ask_model="m", hermes_timeout_seconds=60, github_repo="klimPaskov/Chaos-Redux", db_path=tmp_path / "bot.db"),
+        settings=SimpleNamespace(issue_drafts_enabled=True, issue_drafts_channel_id=0, owner_id=1, ask_model="m",
+            hermes_timeout_seconds=60, db_path=tmp_path / "bot.db"),
         store=SimpleNamespace(audit=audit),
     )
-    message = SimpleNamespace(author=SimpleNamespace(id=MEMBER_ID, display_name="Holly"), guild=None, channel=Channel(), jump_url="")
+    message = SimpleNamespace(id=5, author=SimpleNamespace(id=MEMBER_ID, display_name="Holly"),
+        guild=SimpleNamespace(id=9), channel=Channel(), jump_url="")
     asyncio.run(bot_module.maybe_file_auto_issue(fake_bot, message, conversation="it fails", answer="known"))
-    assert calls["create"] == []
-    assert len(calls["comment"]) == 1
-    body = calls["comment"][0]
-    assert "FOCUS_LAYOUT_BLOCKED" in body
-    for leaked in ("hollyhock", "holly@", "ghp_ABCDEF", str(MEMBER_ID)):
-        assert leaked not in body
-    assert "DM you when it is fixed" in calls["channel"][0]
-    assert feedback_loop.issue_followers(tmp_path / "bot.db", "klimPaskov/hoi4-agent-tools", 5)
+    assert calls == []

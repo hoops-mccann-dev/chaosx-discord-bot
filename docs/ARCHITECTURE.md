@@ -30,11 +30,12 @@
 - `/admin ask` follow-up memory must remain private, owner-scoped, channel/thread-scoped, and resettable with `reset context`.
 - Do not create/delete/rename/reorder channels or roles from generic public `/ask` output.
 - Do not create announcements, scheduled events, or PRs without a preview + owner confirmation flow.
-- Public `/issue` may create GitHub issues only through its validated AI-reviewed report form.
+- Public `/issue` and `/report` never create GitHub issues themselves: while issue drafts are on, a report becomes a draft
+  that only the owner files (see Member reports become owner-reviewed drafts).
 
 ## Current command shape
 
-- Public: `/help`, `/ask`, direct `@ChaosX <question>` mentions, `/memory`, `/modding`, `/event`, `/preview`, `/docs`, `/scenario`, `/cluster`, `/status`, `/tiers`, `/suggestion`, `/ideas`, `/event-idea`, `/issue`, `/playtest queue`, `/playtest report`, `/playtest summary`. Member-facing server text (channel map, #info posts, `/help`, welcome pointers) renders from `server_map.py`.
+- Public: `/help`, `/ask`, direct `@ChaosX <question>` mentions, `/memory`, `/modding`, `/event`, `/preview`, `/docs`, `/scenario`, `/cluster`, `/status`, `/tiers`, `/suggestion`, `/ideas`, `/event-idea`, `/issue`, `/report`, `/playtest queue`, `/playtest report`, `/playtest summary`. Member-facing server text (channel map, #info posts, `/help`, welcome pointers) renders from `server_map.py`.
 - Protected owner shortcuts: `/admin ask`, `/admin help`, `/admin health`, `/admin sync`, `/admin reindex`, `/admin automation`, `/admin autoscan`, `/admin jobs`, `/admin permissions-audit`, protected `/playtest schedule request:<plain English>` and `/playtest cancel`.
 - Removed from the user command surface: `/focus-tree`, `/event-chain`, `/tech-tree`, `/scripted-gui`, `/ui-preview` (now `/preview`), `/testing` (now `/playtest queue`), `/server`, `/hermes`, `/work`, `/admin config`, `/admin rollback`, `/search`, `/mechanic`, and tiny role-management commands.
 
@@ -135,7 +136,37 @@ These are behavioural contracts, not cosmetic preferences; each has tests.
   stops counting, deletes the unsent counts and empties the outbox. `/usage-data` shows the privacy note; `action:opt-out`
   removes the member's unsent questions and keeps future ones out, `action:opt-in` undoes it.
 
+## Member reports become owner-reviewed drafts (2026-12-20)
+
+The maintainer's rule: the bot files nothing publicly by itself. A member's report becomes a draft, the draft waits in
+one private channel, and one click from the owner files it (`issue_drafts.py`).
+
+- **Recognition.** A member's message anywhere in the server passes a cheap word gate (a bug or idea word and a
+  project word) before one model call classifies it: report or not, bug or enhancement, which project. In #help-center
+  and #issues the support answer runs first and the classification sees it. `/report kind:<bug|idea>` skips the gate.
+  The draft is in the bot's own words. One follow-up question at most, then an unclear report is dropped.
+- **Routing.** `CHAOSX_ISSUE_DRAFTS_ROUTES` maps each project key to its repository (default in
+  `issue_drafts.DEFAULT_ROUTES`, every name checked with `gh repo view` on 2026-12-20).
+- **Duplicates.** The target repository's open issues are searched first (GitHub search, then the similarity scan).
+  A likely match becomes a draft comment on that issue. A failed search is flagged on the draft.
+- **Review.** The draft is an embed in `CHAOSX_ISSUE_DRAFTS_CHANNEL_ID` with the repository, the kind and label, the
+  text and a link to the member's message. File, Edit and Discard are `cxdraft:*` dynamic buttons that check the owner
+  id before anything else. File runs `gh issue create --label <kind>` (or `gh issue comment`) with the host's `gh`
+  sign-in, records the issue for the fixed-issue follow-up and answers the member with the link: a reply to their
+  message, or a DM for `/report` and the `/issue` form. Discard tells nobody.
+- **Privacy.** The model sees only the public message and the bot's public answer. DMs are never drafted, and the
+  accounts service's setup state never reaches this path. Drafts and owner edits are scrubbed of home-folder user
+  names, emails, mentions, Discord ids and tokens, and a draft that still holds one is not made or not filed.
+- **Limits and switches.** `CHAOSX_ISSUE_DRAFTS_MEMBER_DAILY_CAP` (3) and `CHAOSX_ISSUE_DRAFTS_DAILY_CAP` (20) count
+  drafts per UTC day. The feature is off while `CHAOSX_ISSUE_DRAFTS_ENABLED` is false, the channel id is 0, or `gh` is
+  missing. With it off, the support path files nothing and the `/issue` form keeps its direct filing.
+- **Not covered.** Tool-fault filing (`tool_faults.auto_file`, signatures and counts only, no member text) keeps its own
+  switch, `CHAOSX_FAULT_REPORT_AUTO`.
+
 ## Auto-filed member issues, raised to the ecosystem's standard (D-396; 2026-12-19)
+
+Replaced on 2026-12-20 by the owner-reviewed drafts above: the triage, scrub and duplicate search below now feed a
+draft, and nothing is filed or commented without the owner. The record of 19 December follows.
 
 The behaviour of 29 November stays: a real member problem in #help-center becomes an issue in the right repository,
 after a strict triage (bugs and crashes, confidence 0.8, known answers excluded). What changed is its quality:
