@@ -1,9 +1,10 @@
-"""The web assistant (assistant/1): token, consent, caps, one thread across Discord and the web."""
+"""The web assistant (assistant/1): token, consent, caps, chats, and the legacy thread across Discord and the web."""
 
 from __future__ import annotations
 
 import asyncio
 import inspect
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -70,7 +71,8 @@ def test_message_reply_and_page_context(tmp_path):
 
     status, data = asyncio.run(with_client(server, body))
     assert status == 200 and data["reply"] == "reply to Setup stops at components" and data["model"] == "deepseek-flash"
-    assert data["limits"] == {"hour_left": 9, "day_left": 39}
+    assert data["limits"] == {"hour_left": 7, "day_left": 7, "daily": 8}
+    assert data["chat_id"] and data["chat"]["title"] == "Setup stops at components" and data["chat"]["message_count"] == 2
     page = calls[0]["page"]
     assert "desktop HOI4 Agentic Setup" in page and "step:components" in page and "NODE_UNSUPPORTED" in page
 
@@ -131,8 +133,9 @@ def test_failed_model_charges_nothing(tmp_path):
     assert store.thread([assistant.account_key("acc_1")]) == []
 
 
-def test_discord_and_web_share_one_thread(tmp_path):
-    """A linked, sharing member's Discord help exchange and their web chat are one conversation."""
+def test_discord_exchanges_join_the_legacy_thread_and_chats_stay_separate(tmp_path):
+    """A linked, sharing member's Discord help exchange is still recorded and shown in the thread without a chat id,
+    while the model sees only the chat the web message belongs to."""
     calls: list = []
     store, server = make_server(tmp_path, calls=calls)
     discord_id = 123456789012
@@ -164,7 +167,7 @@ def test_discord_and_web_share_one_thread(tmp_path):
 
     messages = asyncio.run(with_client(server, body))
     assert [m["surface"] for m in messages] == ["discord", "discord", "site", "site"]
-    assert "setup install fails" in calls[0]["history"] and "Install Node 22." in calls[0]["history"]
+    assert "setup install fails" not in calls[0]["history"]
     # Without the Discord id (not linked), the web thread stands alone.
     assert [m["surface"] for m in store.thread([assistant.account_key("acc_1")])] == ["site", "site"]
 
@@ -282,3 +285,164 @@ def test_server_forwards_identity_only_from_the_accounts_fields(tmp_path):
     assert calls[0]["identity"] == {"display_name": "Klim", "discord_user_id": OWNER_ID}
     assert calls[1]["identity"] == {"display_name": "", "discord_user_id": None}
     assert calls[2]["identity"]["display_name"] == "Zorblax Quentworth"
+
+
+def _json(response):
+    return response.json()
+
+
+def test_chats_new_continue_and_switch(tmp_path):
+    calls: list = []
+    store, server = make_server(tmp_path, calls=calls)
+
+    async def body(client):
+        a = (await _json(await client.post("/v1/assistant/chats", json={"account_id": "acc_1"}, headers=AUTH)))["chat_id"]
+        sent = await _json(await post(client, {"account_id": "acc_1", "chat_id": a, "message": "How do I install Setup?"}))
+        assert sent["chat_id"] == a
+        created = await client.post("/v1/assistant/chats", json={"account_id": "acc_1"}, headers=AUTH)
+        b = (await _json(created))["chat_id"]
+        # 'New chat' while the newest chat is still empty gives that same chat.
+        again = (await _json(await client.post("/v1/assistant/chats", json={"account_id": "acc_1"}, headers=AUTH)))["chat_id"]
+        await post(client, {"account_id": "acc_1", "chat_id": b, "message": "x" * 80})
+        listed = (await _json(await client.get("/v1/assistant/chats?account_id=acc_1", headers=AUTH)))
+        await post(client, {"account_id": "acc_1", "chat_id": a, "message": "And then?"})
+        after = (await _json(await client.get("/v1/assistant/chats?account_id=acc_1", headers=AUTH)))["chats"]
+        conv_a = await _json(await client.get(f"/v1/assistant/conversation?account_id=acc_1&chat_id={a}", headers=AUTH))
+        return created.status, a, b, again, listed, after, conv_a
+
+    status, a, b, again, listed, after, conv_a = asyncio.run(with_client(server, body))
+    assert status == 201 and a != b and again == b
+    assert [c["id"] for c in listed["chats"]] == [b, a]
+    assert listed["chats"][1]["title"] == "How do I install Setup?" and listed["chats"][1]["message_count"] == 2
+    assert len(listed["chats"][0]["title"]) == assistant.TITLE_CHARS and listed["chats"][0]["title"].endswith("\u2026")
+    assert listed["limits"] == {"hour_left": 6, "day_left": 6, "daily": 8}
+    assert [c["id"] for c in after] == [a, b]
+    assert [m["text"] for m in conv_a["messages"]] == ["How do I install Setup?", "reply to How do I install Setup?",
+                                                         "And then?", "reply to And then?"]
+    assert conv_a["chat"]["id"] == a and conv_a["limits"]["day_left"] == 5
+    # The model saw only the chat's own history: chat A's turn, never chat B's.
+    assert "How do I install Setup?" in calls[2]["history"] and "x" * 80 not in calls[2]["history"]
+    assert calls[1]["history"] == ""
+
+
+def test_a_message_without_a_chat_id_goes_to_the_most_recent_chat(tmp_path):
+    store, server = make_server(tmp_path)
+
+    async def body(client):
+        one = await _json(await post(client, {"account_id": "acc_1", "message": "first"}))
+        two = await _json(await post(client, {"account_id": "acc_1", "message": "second"}))
+        fresh = (await _json(await client.post("/v1/assistant/chats", json={"account_id": "acc_1"}, headers=AUTH)))["chat_id"]
+        three = await _json(await post(client, {"account_id": "acc_1", "message": "third"}))
+        return one["chat_id"], two["chat_id"], fresh, three["chat_id"]
+
+    one, two, fresh, three = asyncio.run(with_client(server, body))
+    assert one == two and three == fresh and fresh != one
+    assert len(store.chats(assistant.account_key("acc_1"))) == 2
+
+
+def test_another_owners_chat_is_404_and_a_bad_id_is_400(tmp_path):
+    store, server = make_server(tmp_path)
+    mine = store.new_chat(assistant.account_key("acc_1"))["id"]
+    store.add(assistant.account_key("acc_1"), surface="site", role="user", text="secret", chat_id=mine)
+
+    async def body(client):
+        out = []
+        sent = await post(client, {"account_id": "acc_2", "chat_id": mine, "message": "hi"})
+        out.append((sent.status, (await sent.json())["error"]["code"]))
+        got = await client.get(f"/v1/assistant/conversation?account_id=acc_2&chat_id={mine}", headers=AUTH)
+        out.append((got.status, (await got.json())["error"]["code"]))
+        gone = await client.delete(f"/v1/assistant/conversation?account_id=acc_2&chat_id={mine}", headers=AUTH)
+        out.append((gone.status, (await gone.json())["error"]["code"]))
+        for bad in ("../etc", "a b", "x" * 65):
+            response = await client.get(f"/v1/assistant/conversation?account_id=acc_1&chat_id={bad}", headers=AUTH)
+            out.append((response.status, (await response.json())["error"]["code"]))
+        response = await post(client, {"account_id": "acc_1", "chat_id": {"x": 1}, "message": "hi"})
+        out.append((response.status, (await response.json())["error"]["code"]))
+        return out
+
+    out = asyncio.run(with_client(server, body))
+    assert out[:3] == [(404, "chat_not_found")] * 3
+    assert out[3:] == [(400, "message_invalid")] * 4
+    assert store.chat_messages(mine) and store.chats(assistant.account_key("acc_2")) == []
+    assert store.web_questions(owner=assistant.account_key("acc_2"), since=datetime(2000, 1, 1, tzinfo=timezone.utc)) == 0
+
+
+def test_delete_one_chat_or_everything(tmp_path):
+    store, server = make_server(tmp_path)
+    owner = assistant.account_key("acc_1")
+    a = store.new_chat(owner)["id"]
+    store.add(owner, surface="site", role="user", text="a", chat_id=a)
+    b = store.new_chat(owner)["id"]
+    store.add(owner, surface="site", role="user", text="b", chat_id=b)
+    store.add(assistant.discord_key(98765), surface="discord", role="user", text="dc")
+
+    async def body(client):
+        one = await client.delete(f"/v1/assistant/conversation?account_id=acc_1&discord_user_id=98765&chat_id={a}", headers=AUTH)
+        left = [c["id"] for c in store.chats(owner)]
+        texts = [m["text"] for m in store.thread([owner, assistant.discord_key(98765)])]
+        everything = await client.delete("/v1/assistant/conversation?account_id=acc_1&discord_user_id=98765", headers=AUTH)
+        return one.status, left, texts, everything.status
+
+    one, left, texts, everything = asyncio.run(with_client(server, body))
+    assert one == 204 and left == [b] and texts == ["b", "dc"] and everything == 204
+    assert store.chats(owner) == [] and store.thread([owner, assistant.discord_key(98765)]) == []
+
+
+def test_messages_from_before_chats_become_one_chat_per_account(tmp_path):
+    path = tmp_path / "old.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE assistant_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, at TEXT NOT NULL,"
+        " surface TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, page TEXT);"
+    )
+    rows = [
+        ("account:acc_1", "2026-12-01T10:00:00Z", "site", "user", "  How   do I\nstart?  "),
+        ("account:acc_1", "2026-12-01T10:00:05Z", "site", "assistant", "Like this."),
+        ("account:acc_2", "2026-12-02T10:00:00Z", "web", "user", "Other"),
+        ("discord:98765", "2026-12-02T11:00:00Z", "discord", "user", "From Discord"),
+    ]
+    conn.executemany("INSERT INTO assistant_messages (owner, at, surface, role, text) VALUES (?, ?, ?, ?, ?)", rows)
+    conn.commit()
+    conn.close()
+
+    store = assistant.AssistantStore(path)
+    assistant.AssistantStore(path)  # a second start changes nothing
+    chats = store.chats("account:acc_1")
+    assert len(chats) == 1 and chats[0]["title"] == "How do I start?" and chats[0]["message_count"] == 2
+    assert chats[0]["created_at"].startswith("2026-12-01T10:00:00") and chats[0]["updated_at"].startswith("2026-12-01T10:00:05")
+    assert len(store.chats("account:acc_2")) == 1 and store.chats("discord:98765") == []
+    assert [m["text"] for m in store.thread(["account:acc_1", "discord:98765"])] == ["  How   do I\nstart?  ", "Like this.", "From Discord"]
+
+
+def test_daily_cap_says_the_configured_number_and_links_discord(tmp_path):
+    from chaosx_bot import resources
+    from chaosx_bot.config import Settings
+
+    _store, server = make_server(tmp_path, limits=assistant.Limits(hourly=8, daily=2, service_daily=800))
+
+    async def body(client):
+        for i in range(2):
+            assert (await post(client, {"account_id": "acc_1", "message": f"m{i}"})).status == 200
+        response = await post(client, {"account_id": "acc_1", "message": "one more"})
+        return response.status, (await response.json())["error"]
+
+    status, error = asyncio.run(with_client(server, body))
+    assert status == 429 and error["code"] == "daily_cap"
+    assert error["message"] == ("You have used today's 2 messages in the app and on the website. "
+                                "For unlimited questions, ask ChaosX Bot in our Discord server.")
+    discord = next(r.url for r in resources.OFFICIAL_RESOURCES if r.key == "discord")
+    assert error["invite_url"] == assistant.DISCORD_INVITE == discord
+    assert error["limits"] == {"hour_left": 6, "day_left": 0, "daily": 2}
+    # The defaults: 8 a day in the app and on the website, and the hourly limit never fires before the daily one.
+    assert assistant.Limits().daily == 8 and assistant.Limits().hourly >= assistant.Limits().daily
+    fields = Settings.model_fields
+    assert fields["assistant_daily_limit"].default == 8
+    assert fields["assistant_hourly_limit"].default >= fields["assistant_daily_limit"].default
+
+
+def test_chat_title_and_id_rules():
+    assert assistant.chat_title("  a\n b  ") == "a b"
+    assert len(assistant.chat_title("y" * 200)) == assistant.TITLE_CHARS
+    assert assistant.valid_chat_id(42) == "42" and assistant.valid_chat_id("ab_C-9") == "ab_C-9"
+    for bad in (True, None, "", "a/b", "x" * 65, 1.5, ["a"]):
+        assert assistant.valid_chat_id(bad) is None
