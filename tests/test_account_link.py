@@ -284,3 +284,11 @@ def test_recurring_signature_reaches_fault_store_only_from_several_members(tmp_p
 def test_link_status_text(shared, needle):
     text = account_link.link_status_text(shared)
     assert needle in text and account_link.ACCOUNT_PAGE in text and "/usage-data" in text
+
+
+def test_token_file_that_appears_later_is_picked_up(tmp_path):
+    token = tmp_path / "token"
+    client = AccountsClient("https://x.test", str(token), fetch=fetcher(404, None))
+    assert not client.enabled
+    token.write_bytes(b"late-token\n")
+    assert client.enabled and client.token() == "late-token"

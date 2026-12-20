@@ -182,7 +182,9 @@ class AccountsClient:
         self.last_problem = ""
 
     def token(self) -> str:
-        if self._token is None:
+        # An empty result is read again next time: a token file that appears or becomes readable after the bot
+        # started (the accounts install ran later) turns the feature on without a restart.
+        if not self._token:
             try:
                 self._token = Path(self.token_file).read_text(encoding="utf-8").strip()
             except OSError as exc:
