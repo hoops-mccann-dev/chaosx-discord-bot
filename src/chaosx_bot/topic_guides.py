@@ -17,13 +17,13 @@ TRIPO_SIGNUP_URL = (
 )
 
 THREE_D_LINKS: tuple[tuple[str, str], ...] = (
-    ("Quick start", "https://github.com/klimPaskov/Agentic-HOI4-Modding/blob/main/docs/3d-quick-start.md"),
-    ("Setup (Windows, macOS, Linux)", "https://github.com/klimPaskov/Agentic-HOI4-Modding/blob/main/docs/3d-setup.md"),
-    ("Making units", "https://github.com/klimPaskov/Agentic-HOI4-Modding/blob/main/docs/3d-units.md"),
-    ("Tripo Agentic Canvas", "https://github.com/klimPaskov/Agentic-HOI4-Modding/blob/main/docs/3d-canvas.md"),
-    ("Effects", "https://github.com/klimPaskov/Agentic-HOI4-Modding/blob/main/docs/3d-effects.md"),
-    ("Pipeline reference", "https://github.com/klimPaskov/Agentic-HOI4-Modding/blob/main/.tools/3d_pipeline/README.md"),
-    ("HOI4 Agentic Setup", "https://github.com/klimPaskov/HOI4-Mod-Setup/releases/latest"),
+    ("Quick start", "https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding/blob/main/docs/3d-quick-start.md"),
+    ("Setup (Windows, macOS, Linux)", "https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding/blob/main/docs/3d-setup.md"),
+    ("Making units", "https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding/blob/main/docs/3d-units.md"),
+    ("Tripo Agentic Canvas", "https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding/blob/main/docs/3d-canvas.md"),
+    ("Effects", "https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding/blob/main/docs/3d-effects.md"),
+    ("Pipeline reference", "https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding/blob/main/.tools/3d_pipeline/README.md"),
+    ("HOI4 Agentic Setup", "https://github.com/hoops-mccann-dev/HOI4-Mod-Setup/releases/latest"),
 )
 
 _THREE_D_RE = re.compile(

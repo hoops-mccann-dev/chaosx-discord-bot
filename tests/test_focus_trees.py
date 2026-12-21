@@ -301,7 +301,7 @@ async def test_read_resource_bytes_joins_verified_mcp_chunks() -> None:
                     "mimeType": "image/png",
                     "blob": base64.b64encode(data).decode(),
                     "_meta": {
-                        "io.github.klimpaskov/hoi4-agent-tools.artifact-byte-range": {
+                        "io.github.hoops-mccann-dev/hoi4-agent-tools.artifact-byte-range": {
                             "version": 1,
                             "unit": "byte",
                             "totalSize": 8,

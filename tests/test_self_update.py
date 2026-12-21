@@ -75,7 +75,7 @@ class FakeHost:
 
 
 def _bot(tmp_path: Path):
-    return SimpleNamespace(settings=SimpleNamespace(self_update_repo="klimPaskov/chaosx-discord-bot",
+    return SimpleNamespace(settings=SimpleNamespace(self_update_repo="hoops-mccann-dev/chaosx-discord-bot",
         db_path=tmp_path / "chaosx.db", obsidian_vault_path=None))
 
 

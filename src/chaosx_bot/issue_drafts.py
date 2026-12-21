@@ -45,15 +45,15 @@ CLASSIFY_COOLDOWN_SECONDS = 90
 MAX_BODY = 3500
 
 DEFAULT_ROUTES = ",".join([
-    "mod-setup=klimPaskov/HOI4-Mod-Setup",
-    "agent-tools=klimPaskov/hoi4-agent-tools",
-    "imagegen=klimPaskov/hoi4-imagegen-mcp",
-    "agentic-modding=klimPaskov/Agentic-HOI4-Modding",
-    "live-tools=klimPaskov/HOI4-Live-Tools",
-    "hoi4-factory=klimPaskov/hoi4-factory",
-    "chaosx=klimPaskov/chaosx-discord-bot",
-    "chaos-redux=klimPaskov/Chaos-Redux",
-    "comfyui-portraits=klimPaskov/comfyui-hoi4-portraits",
+    "mod-setup=hoops-mccann-dev/HOI4-Mod-Setup",
+    "agent-tools=hoops-mccann-dev/hoi4-agent-tools",
+    "imagegen=hoops-mccann-dev/hoi4-imagegen-mcp",
+    "agentic-modding=hoops-mccann-dev/Agentic-HOI4-Modding",
+    "live-tools=hoops-mccann-dev/HOI4-Live-Tools",
+    "hoi4-factory=hoops-mccann-dev/hoi4-factory",
+    "chaosx=hoops-mccann-dev/chaosx-discord-bot",
+    "chaos-redux=hoops-mccann-dev/Chaos-Redux",
+    "comfyui-portraits=hoops-mccann-dev/comfyui-hoi4-portraits",
 ])
 
 # What each project covers, for the classifier. Keys are the routing keys.

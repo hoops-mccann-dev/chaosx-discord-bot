@@ -55,7 +55,7 @@ def test_issue_body_carries_source_and_error():
 
 
 def test_projects_route_to_their_repos():
-    assert projects.get("mod-setup").repo == "klimPaskov/HOI4-Mod-Setup"
+    assert projects.get("mod-setup").repo == "hoops-mccann-dev/HOI4-Mod-Setup"
     assert projects.get(None).key == "chaos-redux"
     assert {p.key for p in projects.release_projects()} >= {"mod-setup", "agent-tools", "live-tools", "imagegen"}
     assert "chaos-redux" not in {p.key for p in projects.release_projects()}

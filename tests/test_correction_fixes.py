@@ -51,9 +51,9 @@ async def test_fix_files_owner_words_only_and_the_member_hears_back(tmp_path: Pa
     text, _ = await admin_corrections_text(bot, "fix", "1 short")
     assert "own words" in text and gh == []
     text, audit = await admin_corrections_text(bot, "fix", f"1 agent-tools {FIX}")
-    assert "klimPaskov/hoi4-agent-tools" in text and audit.startswith("fix 1")
+    assert "hoops-mccann-dev/hoi4-agent-tools" in text and audit.startswith("fix 1")
     public = gh[0]["title"] + gh[0]["body"]
-    assert gh[0]["repo"] == "klimPaskov/hoi4-agent-tools" and FIX in gh[0]["body"]
+    assert gh[0]["repo"] == "hoops-mccann-dev/hoi4-agent-tools" and FIX in gh[0]["body"]
     for leaked in ("Holly", "holly", str(MEMBER), "that's wrong"):
         assert leaked not in public
     text, _ = await admin_corrections_text(bot, "fix", f"1 {FIX}")
@@ -71,7 +71,7 @@ async def test_fix_files_owner_words_only_and_the_member_hears_back(tmp_path: Pa
 
     await feedback_loop.run_issue_followup(bot.settings.db_path, fetch_state=closed, send_dm=send_dm)
     assert sent == [(MEMBER, "Thanks for correcting ChaosX. Your correction is now in the HOI4 Agent Tools (MCP) docs: "
-        "https://github.com/klimPaskov/hoi4-agent-tools/issues/77. The bot answers from them after its next sync.")]
+        "https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/77. The bot answers from them after its next sync.")]
 
 
 async def test_dismiss_and_unknown(tmp_path: Path, gh):

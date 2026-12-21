@@ -37,7 +37,7 @@ def make_get(pages: dict[str, str], releases: dict[str, str]):
 
 def test_refresh_writes_pages_and_readmes_then_only_changes(tmp_path):
     root = tmp_path / "public-docs"
-    get = make_get(PAGES, {"klimPaskov/HOI4-Mod-Setup": "v1.0.0"})
+    get = make_get(PAGES, {"hoops-mccann-dev/HOI4-Mod-Setup": "v1.0.0"})
     first = public_docs.refresh(root, get=get, site="https://docs.example.test/")
     assert first.pages == 3 and first.readmes == 1 and first.changed
     texts = {p.name: p.read_text(encoding="utf-8") for p in root.glob("*.md")}

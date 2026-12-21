@@ -10,8 +10,8 @@ import pytest
 from chaosx_bot import link_policy
 from chaosx_bot.link_policy import apply_link_policy, asks_for_links, install_plain_message_defaults
 
-KIT = "https://github.com/klimPaskov/Agentic-HOI4-Modding"
-SETUP = "https://github.com/klimPaskov/HOI4-Mod-Setup"
+KIT = "https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding"
+SETUP = "https://github.com/hoops-mccann-dev/HOI4-Mod-Setup"
 PLAYLIST = "https://www.youtube.com/playlist?list=PLh6JmuEabQioc4V8IYGEsMtqiw-xemeX3"
 
 

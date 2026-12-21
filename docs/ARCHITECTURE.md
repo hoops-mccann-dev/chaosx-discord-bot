@@ -302,7 +302,7 @@ after a strict triage (bugs and crashes, confidence 0.8, known answers excluded)
 - **Recurring Setup errors.** Each recent error with an `UPPER_SNAKE` signature is counted once per salted member
   hash and step. When `CHAOSX_LINKED_FAULT_MIN_MEMBERS` (3) different members have it, each new member's sighting
   is recorded in `tool_faults` as tool `hoi4-agentic-setup`, call `setup.<step>`, the app version and the code.
-  From there the usual caps and owner review apply, and a filing goes to `klimPaskov/HOI4-Mod-Setup` with text made
+  From there the usual caps and owner review apply, and a filing goes to `hoops-mccann-dev/HOI4-Mod-Setup` with text made
   only from the signature (`tool_faults.REPO_FOR_TOOL`, `report_texts`). Error messages are never read for this.
 
 ## Public docs as a knowledge root (2026-12-20)

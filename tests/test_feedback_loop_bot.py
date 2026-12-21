@@ -170,7 +170,7 @@ def _routine_stub(db):
 
 def test_issue_followup_routine_dms_via_the_bot(tmp_path, monkeypatch):
     db = tmp_path / "e.db"
-    feedback_loop.record_issue(db, url_text="https://github.com/klimPaskov/HOI4-Mod-Setup/issues/3",
+    feedback_loop.record_issue(db, url_text="https://github.com/hoops-mccann-dev/HOI4-Mod-Setup/issues/3",
                                title="[Bug] Repair hangs", project_key="mod-setup", reporter_id=7, channel_id=HELP,
                                source="manual")
 
@@ -189,7 +189,7 @@ def test_issue_followup_routine_dms_via_the_bot(tmp_path, monkeypatch):
     stub._idea_issue_fixed = lambda issue: bot_module.ChaosXBot._idea_issue_fixed(stub, issue)  # not an idea: no-op
     result = asyncio.run(bot_module.ChaosXBot._run_issue_followup(stub, ISSUE_FOLLOWUP, preview=False))
     assert result.action == "notified"
-    assert dms == [(7, 'The problem you reported, "Repair hangs" for HOI4 Agentic Setup, was closed as fixed: https://github.com/klimPaskov/HOI4-Mod-Setup/issues/3. If it still happens with the newest version, say so in #help-center.')]
+    assert dms == [(7, 'The problem you reported, "Repair hangs" for HOI4 Agentic Setup, was closed as fixed: https://github.com/hoops-mccann-dev/HOI4-Mod-Setup/issues/3. If it still happens with the newest version, say so in #help-center.')]
     asyncio.run(bot_module.ChaosXBot._run_issue_followup(stub, ISSUE_FOLLOWUP, preview=False))
     assert len(dms) == 1  # once
 

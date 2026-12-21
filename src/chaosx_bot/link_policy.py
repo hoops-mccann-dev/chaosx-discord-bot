@@ -39,8 +39,8 @@ _OFFICIAL_PREFIXES = tuple(
     sorted(
         {r.url.rstrip("/").lower() for r in OFFICIAL_RESOURCES}
         | {
-            "https://github.com/klimpaskov",
-            "https://klimpaskov.github.io",
+            "https://github.com/hoops-mccann-dev",
+            "https://hoops-mccann-dev.github.io",
             "https://www.youtube.com/@chaosredux",
             "https://ko-fi.com/klimpaskov",
             "https://huggingface.co/hoops-mccann",

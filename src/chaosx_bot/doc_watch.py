@@ -37,8 +37,8 @@ WATCHED_FILES = (
     "docs/3d-effects.md",
     ".tools/3d_pipeline/README.md",
 )
-KIT_RELEASES_API = "https://api.github.com/repos/klimPaskov/Agentic-HOI4-Modding/releases?per_page=20"
-SETUP_LATEST_API = "https://api.github.com/repos/klimPaskov/HOI4-Mod-Setup/releases/latest"
+KIT_RELEASES_API = "https://api.github.com/repos/hoops-mccann-dev/Agentic-HOI4-Modding/releases?per_page=20"
+SETUP_LATEST_API = "https://api.github.com/repos/hoops-mccann-dev/HOI4-Mod-Setup/releases/latest"
 DISCORD_LIMIT = 2000
 EMBED_TITLE = "Docs (kit main branch)"
 MAX_DIFF_CHARS = 9000

@@ -18,7 +18,7 @@ def _candidate(number: int = 17) -> SimilarGitHubIssue:
         number=number,
         title="[Bug] Zombie outbreak crashes on activation",
         body="The game crashes when the zombie outbreak event is activated.",
-        url=f"https://github.com/klimPaskov/Chaos-Redux/issues/{number}",
+        url=f"https://github.com/hoops-mccann-dev/Chaos-Redux/issues/{number}",
         state="OPEN",
         score=0.95,
     )
@@ -30,14 +30,14 @@ def test_rank_similar_issues_prioritizes_same_underlying_report() -> None:
             "number": 17,
             "title": "[Bug] Zombie outbreak crashes on activation",
             "body": "The game crashes when the zombie outbreak event is activated.",
-            "url": "https://github.com/klimPaskov/Chaos-Redux/issues/17",
+            "url": "https://github.com/hoops-mccann-dev/Chaos-Redux/issues/17",
             "state": "OPEN",
         },
         {
             "number": 18,
             "title": "Add more music tracks",
             "body": "The soundtrack needs more variety.",
-            "url": "https://github.com/klimPaskov/Chaos-Redux/issues/18",
+            "url": "https://github.com/hoops-mccann-dev/Chaos-Redux/issues/18",
             "state": "CLOSED",
         },
     ]
@@ -58,7 +58,7 @@ def test_rank_similar_issues_does_not_match_generic_issue_words() -> None:
             "number": 2,
             "title": "[General] ChaosX issue command test",
             "body": "This issue only tests the Discord command.",
-            "url": "https://github.com/klimPaskov/Chaos-Redux/issues/2",
+            "url": "https://github.com/hoops-mccann-dev/Chaos-Redux/issues/2",
             "state": "CLOSED",
         }
     ]
@@ -86,7 +86,7 @@ def test_only_near_exact_candidate_is_a_clear_deterministic_duplicate() -> None:
         number=18,
         title="Zombie outbreak balance",
         body="The event should be rebalanced.",
-        url="https://github.com/klimPaskov/Chaos-Redux/issues/18",
+        url="https://github.com/hoops-mccann-dev/Chaos-Redux/issues/18",
         state="OPEN",
         score=0.71,
     )
@@ -108,7 +108,7 @@ async def test_submit_rejects_clear_duplicate_and_does_not_create_issue(monkeypa
     candidate = _candidate()
     store = _FakeStore()
     fake_bot = SimpleNamespace(
-        settings=SimpleNamespace(github_repo="klimPaskov/Chaos-Redux"),
+        settings=SimpleNamespace(github_repo="hoops-mccann-dev/Chaos-Redux"),
         store=store,
     )
 
@@ -147,7 +147,7 @@ async def test_submit_rejects_clear_duplicate_and_does_not_create_issue(monkeypa
 @pytest.mark.asyncio
 async def test_submit_fails_closed_when_existing_issues_cannot_be_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_bot = SimpleNamespace(
-        settings=SimpleNamespace(github_repo="klimPaskov/Chaos-Redux"),
+        settings=SimpleNamespace(github_repo="hoops-mccann-dev/Chaos-Redux"),
         store=_FakeStore(),
     )
 

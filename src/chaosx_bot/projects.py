@@ -21,15 +21,15 @@ class Project:
 
 
 PROJECTS: tuple[Project, ...] = (
-    Project("chaos-redux", "Chaos Redux (the mod)", "klimPaskov/Chaos-Redux", "mod", "Relevant error.log lines", announce_releases=False),
-    Project("mod-setup", "HOI4 Agentic Setup", "klimPaskov/HOI4-Mod-Setup", "tool", "Error text or Copy diagnostics output"),
-    Project("agent-tools", "HOI4 Agent Tools (MCP)", "klimPaskov/hoi4-agent-tools", "tool", "Error text or the agent's tool output"),
-    Project("live-tools", "HOI4 Live Tools (MCP)", "klimPaskov/HOI4-Live-Tools", "tool", "Error text or the agent's tool output"),
-    Project("imagegen", "hoi4-imagegen (MCP)", "klimPaskov/hoi4-imagegen-mcp", "tool", "Error text or the agent's tool output"),
-    Project("comfyui-portraits", "ComfyUI HOI4 portraits", "klimPaskov/comfyui-hoi4-portraits", "tool", "ComfyUI console error text"),
-    Project("agentic-modding", "Agentic HOI4 Modding (skills & workflow)", "klimPaskov/Agentic-HOI4-Modding", "tool", "Error text or what the agent did"),
-    Project("hoi4-factory", "HOI4 Factory (website and accounts)", "klimPaskov/hoi4-factory", "site", "What the page showed (or the error)", announce_releases=False),
-    Project("chaosx", "ChaosX bot", "klimPaskov/chaosx-discord-bot", "bot", "What ChaosX replied (or the error)", announce_releases=False),
+    Project("chaos-redux", "Chaos Redux (the mod)", "hoops-mccann-dev/Chaos-Redux", "mod", "Relevant error.log lines", announce_releases=False),
+    Project("mod-setup", "HOI4 Agentic Setup", "hoops-mccann-dev/HOI4-Mod-Setup", "tool", "Error text or Copy diagnostics output"),
+    Project("agent-tools", "HOI4 Agent Tools (MCP)", "hoops-mccann-dev/hoi4-agent-tools", "tool", "Error text or the agent's tool output"),
+    Project("live-tools", "HOI4 Live Tools (MCP)", "hoops-mccann-dev/HOI4-Live-Tools", "tool", "Error text or the agent's tool output"),
+    Project("imagegen", "hoi4-imagegen (MCP)", "hoops-mccann-dev/hoi4-imagegen-mcp", "tool", "Error text or the agent's tool output"),
+    Project("comfyui-portraits", "ComfyUI HOI4 portraits", "hoops-mccann-dev/comfyui-hoi4-portraits", "tool", "ComfyUI console error text"),
+    Project("agentic-modding", "Agentic HOI4 Modding (skills & workflow)", "hoops-mccann-dev/Agentic-HOI4-Modding", "tool", "Error text or what the agent did"),
+    Project("hoi4-factory", "HOI4 Factory (website and accounts)", "hoops-mccann-dev/hoi4-factory", "site", "What the page showed (or the error)", announce_releases=False),
+    Project("chaosx", "ChaosX bot", "hoops-mccann-dev/chaosx-discord-bot", "bot", "What ChaosX replied (or the error)", announce_releases=False),
 )
 
 BY_KEY = {project.key: project for project in PROJECTS}

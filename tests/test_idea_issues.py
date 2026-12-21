@@ -41,7 +41,7 @@ class FakeStore:
 
 
 def _bot(tmp_path: Path, *, enabled: bool = True, row: dict[str, Any] = ROW) -> Any:
-    settings = SimpleNamespace(idea_issues_enabled=enabled, db_path=tmp_path / "bot.db", github_repo="klimPaskov/Chaos-Redux",
+    settings = SimpleNamespace(idea_issues_enabled=enabled, db_path=tmp_path / "bot.db", github_repo="hoops-mccann-dev/Chaos-Redux",
         owner_id=1, allowed_guild_id=2, community_event_ideas_channel_id=None)
     awards: list[str] = []
 
@@ -60,7 +60,7 @@ def gh(monkeypatch):
 
     async def create(repo: str, *, title: str, body: str):
         calls.append({"repo": repo, "title": title, "body": body})
-        return True, "https://github.com/klimPaskov/Chaos-Redux/issues/321"
+        return True, "https://github.com/hoops-mccann-dev/Chaos-Redux/issues/321"
 
     monkeypatch.setattr(bot_module, "create_github_issue", create)
     return calls
@@ -78,11 +78,11 @@ def test_issue_text_has_no_member_identity_and_counts_votes():
 async def test_planned_idea_files_one_issue_followed_by_author_and_voters(tmp_path: Path, gh):
     fake = _bot(tmp_path)
     line = await ChaosXBot._file_idea_issue(fake, 12)
-    assert line == "Issue filed: https://github.com/klimPaskov/Chaos-Redux/issues/321 (the author and 2 voter(s) follow it)."
-    assert len(gh) == 1 and gh[0]["repo"] == "klimPaskov/Chaos-Redux"
+    assert line == "Issue filed: https://github.com/hoops-mccann-dev/Chaos-Redux/issues/321 (the author and 2 voter(s) follow it)."
+    assert len(gh) == 1 and gh[0]["repo"] == "hoops-mccann-dev/Chaos-Redux"
     again = await ChaosXBot._file_idea_issue(fake, 12)
     assert again.startswith("Issue already tracked") and len(gh) == 1  # one issue per idea ever
-    followers = {int(f) for _, f in feedback_loop.issue_followers(tmp_path / "bot.db", "klimPaskov/Chaos-Redux", 321)}
+    followers = {int(f) for _, f in feedback_loop.issue_followers(tmp_path / "bot.db", "hoops-mccann-dev/Chaos-Redux", 321)}
     assert followers == {345678901234567890, 456789012345678901}
     issue = feedback_loop.issues_to_check(tmp_path / "bot.db")[0]
     assert issue["source"] == "idea" and int(issue["reporter_id"]) == AUTHOR

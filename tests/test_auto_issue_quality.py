@@ -78,7 +78,7 @@ def test_github_search_finds_an_old_issue_by_its_error_code(monkeypatch):
 def test_follower_hears_when_the_issue_is_fixed(tmp_path: Path):
     db = tmp_path / "bot.db"
     feedback_loop.ensure_schema(db) if hasattr(feedback_loop, "ensure_schema") else None
-    url = "https://github.com/klimPaskov/hoi4-agent-tools/issues/40"
+    url = "https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/40"
     feedback_loop.record_issue(db, url_text=url, title="[Bug] Tree", project_key="agent-tools", reporter_id=7,
         channel_id=1, source="auto")
     assert feedback_loop.follow_issue(db, url_text=url, title="[Bug] Tree", project_key="agent-tools", reporter_id=8, channel_id=1)

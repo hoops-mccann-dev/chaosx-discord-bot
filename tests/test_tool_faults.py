@@ -146,7 +146,7 @@ class FakeGh:
             body = Path(args[args.index("--body-file") + 1]).read_text(encoding="utf-8")
             self.filed_body = body
             self.filed_title = args[args.index("--title") + 1]
-            return 0, "https://github.com/klimPaskov/hoi4-agent-tools/issues/999"
+            return 0, "https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/999"
         return 1, "unexpected"
 
 

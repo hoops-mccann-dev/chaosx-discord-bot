@@ -38,7 +38,7 @@ def main(argv, root, run=None):
         return 1
     tool = argv[argv.index("--tool") + 1]
     n = len((Path(root) / "calls.jsonl").read_text().splitlines())
-    print(f"report-fault: FILED the issue '{tool}' in klimPaskov/hoi4-agent-tools: https://github.com/klimPaskov/hoi4-agent-tools/issues/{n}")
+    print(f"report-fault: FILED the issue '{tool}' in hoops-mccann-dev/hoi4-agent-tools: https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/{n}")
     return 0
 """
 
@@ -92,7 +92,7 @@ def test_three_separate_days_files_once_automatically(store, tmp_path: Path):
     results, logs = _file(store, tmp_path, reporter)
     assert [r["outcome"] for r in results] == ["filed"]
     row = store.get(fault_id)
-    assert row["state"] == "filed" and row["url"].startswith("https://github.com/klimPaskov/hoi4-agent-tools/issues/")
+    assert row["state"] == "filed" and row["url"].startswith("https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/")
     settings = json.loads((tmp_path / "state" / ".hoi4-agent" / "settings.json").read_text(encoding="utf-8"))
     assert settings == {"report_tool_faults_automatically": True}
     assert any("filed" in line for line in logs)

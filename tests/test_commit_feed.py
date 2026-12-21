@@ -18,7 +18,7 @@ def _c(sha: str, title: str = "Do a thing", parents: int = 1) -> dict:
         "sha": sha,
         "html_url": f"https://github.com/x/commit/{sha}",
         "commit": {"message": f"{title}\n\nbody", "author": {"name": "Hoops"}},
-        "author": {"login": "klimPaskov", "avatar_url": "https://avatars/x"},
+        "author": {"login": "hoops-mccann-dev", "avatar_url": "https://avatars/x"},
         "parents": [{}] * parents,
     }
 
@@ -40,17 +40,17 @@ class FakeGitHub:
 
 
 def _repos() -> list[commit_feed.FeedRepo]:
-    return commit_feed.parse_repos("klimPaskov/Chaos-Redux=Chaos Redux,klimPaskov/HOI4-Mod-Setup=HOI4 Agentic Setup")
+    return commit_feed.parse_repos("hoops-mccann-dev/Chaos-Redux=Chaos Redux,hoops-mccann-dev/HOI4-Mod-Setup=HOI4 Agentic Setup")
 
 
 def test_repo_list_is_config_driven_and_covers_the_ecosystem():
     default = {r.full_name: r.label for r in commit_feed.parse_repos(Settings().commit_feed_repos)}
     for repo in ("Chaos-Redux", "zin", "HOI4-Mod-Setup", "Agentic-HOI4-Modding", "hoi4-agent-tools",
                  "HOI4-Live-Tools", "hoi4-imagegen-mcp", "chaosx-discord-bot", "ChaosX-Music"):
-        assert f"klimPaskov/{repo}" in default
-    assert default["klimPaskov/HOI4-Mod-Setup"] == "HOI4 Agentic Setup"
+        assert f"hoops-mccann-dev/{repo}" in default
+    assert default["hoops-mccann-dev/HOI4-Mod-Setup"] == "HOI4 Agentic Setup"
     for unrelated in ("tennis-ref-app", "form-pilot", "appsea", "ai-video-editor", "OpenSwarm", "hoi4-live-log"):
-        assert f"klimPaskov/{unrelated}" not in default
+        assert f"hoops-mccann-dev/{unrelated}" not in default
     parsed = commit_feed.parse_repos(" a/b = Bee ,a/b,c/d,,bad ")
     assert [(r.full_name, r.label) for r in parsed] == [("a/b", "Bee"), ("c/d", "d")]
 
@@ -58,9 +58,9 @@ def test_repo_list_is_config_driven_and_covers_the_ecosystem():
 def test_first_poll_is_a_baseline_then_new_commits_wait_for_quiet_and_post_once(tmp_path: Path):
     store = Store(tmp_path / "db.sqlite")
     gh = FakeGitHub()
-    gh.meta["klimPaskov/Chaos-Redux"] = {"default_branch": "master"}
-    gh.commits["klimPaskov/Chaos-Redux"] = [_c("b" * 40), _c("a" * 40)]
-    gh.commits["klimPaskov/HOI4-Mod-Setup"] = [_c("1" * 40)]
+    gh.meta["hoops-mccann-dev/Chaos-Redux"] = {"default_branch": "master"}
+    gh.commits["hoops-mccann-dev/Chaos-Redux"] = [_c("b" * 40), _c("a" * 40)]
+    gh.commits["hoops-mccann-dev/HOI4-Mod-Setup"] = [_c("1" * 40)]
 
     async def run():
         await store.init()
@@ -69,8 +69,8 @@ def test_first_poll_is_a_baseline_then_new_commits_wait_for_quiet_and_post_once(
         # only the default branch is ever asked for
         assert any("Chaos-Redux/commits?sha=master" in p for p in gh.paths)
 
-        gh.commits["klimPaskov/Chaos-Redux"].insert(0, _c("c" * 40, "Add event 900"))
-        gh.commits["klimPaskov/Chaos-Redux"].insert(0, _c("m" * 40, "Merge pull request #5", parents=2))
+        gh.commits["hoops-mccann-dev/Chaos-Redux"].insert(0, _c("c" * 40, "Add event 900"))
+        gh.commits["hoops-mccann-dev/Chaos-Redux"].insert(0, _c("m" * 40, "Merge pull request #5", parents=2))
         ready, _ = await commit_feed.poll(store, _repos(), gh, now=T0 + timedelta(minutes=5))
         assert ready == []  # still inside the quiet window
         ready, _ = await commit_feed.poll(store, _repos(), gh, now=T0 + timedelta(minutes=16))
@@ -89,14 +89,14 @@ def test_first_poll_is_a_baseline_then_new_commits_wait_for_quiet_and_post_once(
 def test_busy_repo_is_posted_after_max_wait_even_without_a_quiet_gap(tmp_path: Path):
     store = Store(tmp_path / "db.sqlite")
     gh = FakeGitHub()
-    repos = commit_feed.parse_repos("klimPaskov/zin=ZIN")
-    gh.commits["klimPaskov/zin"] = [_c("0" * 40)]
+    repos = commit_feed.parse_repos("hoops-mccann-dev/zin=ZIN")
+    gh.commits["hoops-mccann-dev/zin"] = [_c("0" * 40)]
 
     async def run():
         await store.init()
         await commit_feed.poll(store, repos, gh, now=T0)
         for minute in range(0, 70, 5):
-            gh.commits["klimPaskov/zin"].insert(0, _c(f"{minute:02d}".ljust(40, "f")))
+            gh.commits["hoops-mccann-dev/zin"].insert(0, _c(f"{minute:02d}".ljust(40, "f")))
             ready, _ = await commit_feed.poll(store, repos, gh, now=T0 + timedelta(minutes=minute),
                                               quiet_minutes=10, max_wait_minutes=60)
             if minute < 60:
@@ -122,17 +122,17 @@ def test_private_or_archived_repos_are_never_posted(tmp_path: Path):
 
 
 def test_embed_is_labelled_with_product_and_repo_and_caps_lines():
-    repo = commit_feed.FeedRepo("klimPaskov/HOI4-Mod-Setup", "HOI4 Agentic Setup")
+    repo = commit_feed.FeedRepo("hoops-mccann-dev/HOI4-Mod-Setup", "HOI4 Agentic Setup")
     commits = [commit_feed.commit_from_api(_c(f"{i:02d}".ljust(40, "a"), f"Commit number {i} " + "x" * 80))
                for i in range(12)]
     batch = commit_feed.RepoBatch(repo=repo, branch="main", commits=commits, previous_sha="f" * 40)
     embed = commit_feed.render_embed(batch, max_lines=8)
     assert embed["title"] == "[HOI4 Agentic Setup:main] 12 new commits"
-    assert embed["footer"]["text"] == "klimPaskov/HOI4-Mod-Setup"
+    assert embed["footer"]["text"] == "hoops-mccann-dev/HOI4-Mod-Setup"
     assert "/compare/ffffffffffff..." in embed["url"]
     lines = embed["description"].splitlines()
     assert lines[0].startswith("[…and 4 earlier]") and len(lines) == 9
-    assert lines[-1].startswith("[`11aaaaa`]") and lines[-1].endswith(" - klimPaskov") and "..." in lines[-1]
+    assert lines[-1].startswith("[`11aaaaa`]") and lines[-1].endswith(" - hoops-mccann-dev") and "..." in lines[-1]
     single = commit_feed.render_embed(commit_feed.RepoBatch(repo=repo, branch="main", commits=commits[:1]))
     assert single["title"].endswith("1 new commit") and single["url"] == commits[0].url
 
@@ -151,14 +151,14 @@ def test_bot_round_posts_one_message_and_marks_only_after_send(tmp_path: Path):
 
     store = Store(tmp_path / "db.sqlite")
     gh = FakeGitHub()
-    gh.commits["klimPaskov/zin"] = [_c("0" * 40)]
+    gh.commits["hoops-mccann-dev/zin"] = [_c("0" * 40)]
     sent: list[dict] = []
 
     class Channel:
         async def send(self, **kwargs):
             sent.append(kwargs)
 
-    settings = Settings(commit_feed_repos="klimPaskov/zin=ZIN,klimPaskov/HOI4-Mod-Setup=HOI4 Agentic Setup",
+    settings = Settings(commit_feed_repos="hoops-mccann-dev/zin=ZIN,hoops-mccann-dev/HOI4-Mod-Setup=HOI4 Agentic Setup",
                         commit_feed_quiet_minutes=0)
     fake = SimpleNamespace(settings=settings, store=store, get_channel=lambda _id: Channel())
 
@@ -166,7 +166,7 @@ def test_bot_round_posts_one_message_and_marks_only_after_send(tmp_path: Path):
         await store.init()
         first = await ChaosXBot.run_commit_feed_once(fake, gh)
         assert first["posted"] == 0 and not sent
-        gh.commits["klimPaskov/zin"].insert(0, _c("1" * 40, "New focus tree"))
+        gh.commits["hoops-mccann-dev/zin"].insert(0, _c("1" * 40, "New focus tree"))
         result = await ChaosXBot.run_commit_feed_once(fake, gh)
         assert result["posted"] == 1 and len(sent) == 1
         assert sent[0]["embeds"][0].title == "[ZIN:main] 1 new commit"

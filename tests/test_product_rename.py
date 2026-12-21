@@ -21,7 +21,7 @@ def test_unrelated_or_complete_queries_are_untouched():
 
 def test_member_facing_text_uses_the_new_name():
     assert projects.get("mod-setup").name == "HOI4 Agentic Setup"
-    assert projects.get("mod-setup").repo == "klimPaskov/HOI4-Mod-Setup"  # the repository slug did not change
+    assert projects.get("mod-setup").repo == "hoops-mccann-dev/HOI4-Mod-Setup"  # the repository slug did not change
     for text in (server_map.render_issue_panel(), server_map.render_help_text(), server_map.render_info_help(),
                  bot.modding_help_text(), bot.PUBLIC_ASK_REDIRECT):
         assert "Mod Setup" not in text.replace("HOI4-Mod-Setup", "")

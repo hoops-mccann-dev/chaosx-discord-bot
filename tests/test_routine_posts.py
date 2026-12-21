@@ -79,7 +79,7 @@ def _signals() -> dict:
                 "summary": "/srv/chaosx/chaos-redux-vault/Planning/Community Suggestions/namibian content.md",
             },
         ],
-        "repo_url": "https://github.com/klimPaskov/Chaos-Redux",
+        "repo_url": "https://github.com/hoops-mccann-dev/Chaos-Redux",
     }
 
 
@@ -233,7 +233,7 @@ def test_digest_fallback_is_jargon_free_and_wider_scope():
     assert "convoy payments looked correct" in digest
     assert "Community Idea - Void Rift" in digest
     assert "2 still open" in digest
-    assert "https://github.com/klimPaskov/Chaos-Redux/commits" in digest
+    assert "https://github.com/hoops-mccann-dev/Chaos-Redux/commits" in digest
     # no technical leakage in the fallback path
     assert "abc1234" not in digest
     assert "Add zombie outbreak event" not in digest
