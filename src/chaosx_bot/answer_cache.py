@@ -9,6 +9,9 @@ Three rules keep it honest:
 * Entries are stamped with the index revision they were produced from, so a rebuilt index invalidates them for free.
 * Near-duplicates count: "how does the chaos meter work" and "how does the chaos meter actually work" are the same
   question with different filler.
+* Entries belong to the member who asked. An answer is written with the asker's own memory, profile and, for the
+  owner, private live facts in the prompt, so replaying it to someone else would hand one member's context (or the
+  owner's) to everybody. Pass ``viewer`` and only that member gets their stored answer back.
 """
 
 from __future__ import annotations
@@ -91,12 +94,19 @@ class AnswerCache:
     def _usable(self, question: str) -> bool:
         return bool(self.enabled and question and not is_live(question))
 
-    def get(self, question: str, *, live_commit: str = "") -> str | None:
-        """Return a stored answer for this question, or None."""
+    @staticmethod
+    def _key(question: str, viewer: int | str | None) -> str:
+        base = normalize(question)
+        if not base:
+            return ""
+        return f"u{viewer}:{base}" if viewer not in (None, "", 0) else base
+
+    def get(self, question: str, *, live_commit: str = "", viewer: int | str | None = None) -> str | None:
+        """Return a stored answer for this question (asked by ``viewer``), or None."""
         if not self._usable(question):
             self.misses += 1
             return None
-        key = normalize(question)
+        key = self._key(question, viewer)
         if not key:
             self.misses += 1
             return None
@@ -110,6 +120,12 @@ class AnswerCache:
                     candidates = conn.execute(
                         "SELECT key, answer, at, index_commit FROM answer_cache ORDER BY at DESC LIMIT 200"
                     ).fetchall()
+                    prefix = key.split(":", 1)[0] + ":" if ":" in key else ""
+                    # Near-duplicates only among the same member's entries (or among unscoped ones).
+                    candidates = [
+                        c for c in candidates
+                        if (str(c[0]).startswith(prefix) if prefix else ":" not in str(c[0]))
+                    ]
                 else:
                     candidates = []
             finally:
@@ -133,7 +149,7 @@ class AnswerCache:
         for stored_key, answer, at, commit in candidates:
             if not self._fresh(at) or not self._same_revision(commit, live_commit):
                 continue
-            score = similarity(key, stored_key)
+            score = similarity(key.split(":", 1)[-1], str(stored_key).split(":", 1)[-1])
             if score >= NEAR_DUPLICATE_THRESHOLD and (best is None or score > best[0]):
                 best = (score, str(answer))
         if best is None:
@@ -142,12 +158,12 @@ class AnswerCache:
         self.hits += 1
         return best[1]
 
-    def put(self, question: str, answer: str, *, commit: str = "") -> None:
+    def put(self, question: str, answer: str, *, commit: str = "", viewer: int | str | None = None) -> None:
         if not self._usable(question):
             return
         if not answer or len(answer) > MAX_ANSWER_CHARS:
             return  # long, tailored answers are not worth replaying verbatim
-        key = normalize(question)
+        key = self._key(question, viewer)
         if not key:
             return
         try:

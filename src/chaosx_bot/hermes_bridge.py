@@ -585,6 +585,51 @@ HERMES_UNAVAILABLE_MESSAGE = (
 )
 
 
+# Which Hermes tools a run may have, decided by WHO the run serves (Hoops, 2026-12-20: "one user's chat can never
+# write Hermes-wide memory or skills that affect everyone"). Toolset names are the documented Hermes core toolsets
+# (hermesagent.com/docs/reference/toolsets-reference):
+#   memory          -> memory          (writes MEMORY.md / USER.md, shared by every later run of the profile)
+#   skills          -> skill_manage, skill_view, skills_list (skill_manage writes the shared skill library)
+#   session_search  -> session_search  (reads every past session of the profile, owner sessions included)
+# Hermes' own after-turn self-improvement review only forks when ``memory`` / ``skill_manage`` are among the run's
+# tools (agent/review_signals.py, agent/turn_context.py), so leaving these out of a run also keeps the review out.
+LEARNING_TOOLSETS = frozenset({"memory", "skills", "session_search"})
+# The only toolsets a member-facing run may carry: read-only research and image understanding.
+_PUBLIC_ALLOWED_TOOLSETS = frozenset({"web", "search", "vision"})
+# Member-facing runs: read-only research and image understanding. No terminal, files, memory or skills.
+PUBLIC_HERMES_TOOLSETS = "web,vision"
+# Owner/admin runs and the curated improvement job: the tools those paths actually use, learning included. Explicit,
+# so an owner run never inherits the full ``hermes-cli`` preset (browser, TTS, image generation, cron, computer use).
+OWNER_HERMES_TOOLSETS = "terminal,file,web,vision,memory,skills,session_search,todo,code_execution"
+# The curated improvement job only edits the shared skill library and agent notes.
+IMPROVEMENT_HERMES_TOOLSETS = "skills,memory"
+
+
+def scoped_toolsets(requested: str | None, *, owner_run: bool) -> str:
+    """The ``--toolsets`` value a run actually gets.
+
+    Owner runs keep what the caller asked for (``None`` means the owner set above). Every other run is reduced to
+    member-safe toolsets: learning toolsets, composites that contain them and platform presets are dropped, and
+    the legacy ``safe`` bundle becomes ``web,vision`` (its image generator is not part of this deployment)."""
+    if owner_run:
+        return (requested or "").strip() or OWNER_HERMES_TOOLSETS
+    kept: list[str] = []
+    for raw in (requested or "").split(","):
+        name = raw.strip().lower()
+        if name == "safe":
+            parts = PUBLIC_HERMES_TOOLSETS.split(",")
+        elif name in _PUBLIC_ALLOWED_TOOLSETS:
+            parts = [name]
+        else:
+            # Anything else (learning toolsets, terminal/file, composites such as coding/debugging, platform
+            # presets, all/*) is not offered to a member run.
+            parts = []
+        for part in parts:
+            if part not in kept:
+                kept.append(part)
+    return ",".join(kept) or PUBLIC_HERMES_TOOLSETS
+
+
 def hermes_cli_available(hermes_bin: Path | str) -> bool:
     """Whether the configured Hermes CLI can actually be executed here."""
     raw = str(hermes_bin or "").strip()
@@ -612,8 +657,18 @@ async def run_hermes(
     activity_label: str = "Hermes task",
     actor_id: int | None = None,
     progress_callback: ProgressCallback | None = None,
+    owner_run: bool = False,
 ) -> HermesResult:
+    """Run one Hermes CLI turn.
+
+    ``owner_run`` is True only for the owner's own runs and the curated improvement job. Every other run (members,
+    background summaries, reviews) is forced onto member-safe toolsets and ``--ignore-rules``: no memory, skills or
+    session search, and the profile's MEMORY.md/USER.md are not loaded into its prompt, so nothing one member says
+    can be written into, or read out of, the profile-wide Hermes memory and skill library."""
     digest = prompt_hash(prompt)
+    toolsets = scoped_toolsets(toolsets, owner_run=owner_run)
+    if not owner_run:
+        ignore_rules = True
     if not hermes_cli_available(hermes_bin):
         # One clear line instead of a FileNotFoundError traceback for every remaining caller.
         print(f"[hermes_bridge] {activity_label}: Hermes CLI missing ({hermes_bin}); skipped", file=sys.stderr, flush=True)

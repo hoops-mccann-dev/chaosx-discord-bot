@@ -359,6 +359,7 @@ DEFAULT_AUTOMATIONS = {
     "routine_server_intel": 1,
     "routine_feedback_gaps": 0,
     "routine_issue_followup": 1,
+    "hermes_curated_improvement": 1,
 }
 
 AUTOMATION_DESCRIPTIONS = {
@@ -377,6 +378,7 @@ AUTOMATION_DESCRIPTIONS = {
     "routine_release_posts": "Autonomous release announcements: posts when the mod version in descriptor.mod changes (or a GitHub release appears).",
     "routine_server_intel": "Private weekly server-intel DM to the owner: what people asked, where ChaosX could not help, activity, moderation, and his admin actions.",
     "routine_feedback_gaps": "RETIRED (19 Dec 2026): the weekly gaps note posted members' text and names in #moderator-only. Its counts now reach the improvement loop's shared usage records, a thumbs-down included. Kept only so the registry row stays visible; nothing runs it.",
+    "hermes_curated_improvement": "Daily: hands ONLY owner-approved feedback and points raised by several different members to an owner-scoped Hermes run that updates the shared answer-lessons skill. One member's feedback never qualifies on its own.",
     "routine_issue_followup": "Every few hours: checks GitHub issues filed from Discord and DMs the reporter once when one is closed as completed. Never posts in a channel.",
 }
 

@@ -270,7 +270,12 @@ class UsageTotals:
         with contextlib.closing(_db_connect(self.db_path)) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                "SELECT category, outcome, COUNT(*) AS n, MAX(missing_capability) AS missing,"
+                # A negative outcome (failed, abandoned, refused) counts once per member per category a day: one
+                # member repeating a question or pressing 👎 again and again must not look like many members
+                # failing. Successful questions keep their plain count.
+                "SELECT category, outcome,"
+                " CASE WHEN outcome = 'worked' THEN COUNT(*) ELSE COUNT(DISTINCT member_key) END AS n,"
+                " MAX(missing_capability) AS missing,"
                 " GROUP_CONCAT(DISTINCT tool) AS tools,"
                 " GROUP_CONCAT(DISTINCT CASE WHEN fault_code != '' THEN tool || '|' || fault_code END) AS faults"
                 " FROM usage_questions WHERE day = ? GROUP BY category, outcome ORDER BY category, outcome",

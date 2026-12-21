@@ -259,3 +259,46 @@ def test_strip_tool_call_markup_never_returns_tool_arguments() -> None:
     assert strip_tool_call_markup('<|DSML|tool_calls><|DSML|invoke name="bash">rm -rf /tmp/x</|DSML|invoke></|DSML|tool_calls>') == ""
     # Unterminated opener (the model was cut off mid-call).
     assert strip_tool_call_markup('<\uff5c\uff5cDSML\uff5c\uff5c calls> <\uff5c\uff5cDSML\uff5c\uff5c invoke name="bash">') == ""
+
+
+def test_member_runs_never_get_memory_skill_or_session_tools():
+    from chaosx_bot.hermes_bridge import PUBLIC_HERMES_TOOLSETS, scoped_toolsets
+
+    for requested in (None, "", "safe", "memory", "skills,web", "session_search", "hermes-cli", "all", "*", "coding",
+                      "debugging", "terminal,file", "web,memory,skills,vision"):
+        got = scoped_toolsets(requested, owner_run=False).split(",")
+        assert not {"memory", "skills", "session_search", "terminal", "file"} & set(got), (requested, got)
+        assert set(got) <= {"web", "search", "vision"}
+    assert scoped_toolsets("safe", owner_run=False) == PUBLIC_HERMES_TOOLSETS == "web,vision"
+    assert scoped_toolsets("skills,web", owner_run=False) == "web"
+
+
+def test_owner_runs_keep_learning_tools_but_never_the_full_preset():
+    from chaosx_bot.hermes_bridge import IMPROVEMENT_HERMES_TOOLSETS, OWNER_HERMES_TOOLSETS, scoped_toolsets
+
+    owner = scoped_toolsets(None, owner_run=True).split(",")
+    assert {"memory", "skills", "terminal", "web"} <= set(owner)
+    assert not {"browser", "tts", "image_gen", "cronjob", "computer_use"} & set(owner)
+    assert scoped_toolsets(None, owner_run=True) == OWNER_HERMES_TOOLSETS
+    assert scoped_toolsets(IMPROVEMENT_HERMES_TOOLSETS, owner_run=True) == "skills,memory"
+
+
+@pytest.mark.asyncio
+async def test_run_hermes_scopes_the_cli_flags_by_who_the_run_serves(tmp_path: Path):
+    fake_hermes = tmp_path / "fake-hermes"
+    fake_hermes.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    fake_hermes.chmod(0o755)
+
+    async def argv(**kwargs) -> list[str]:
+        result = await run_hermes(
+            hermes_bin=fake_hermes, profile="p", repo=tmp_path, prompt="q", timeout_seconds=10, **kwargs
+        )
+        return result.stdout.split("\n")
+
+    member = await argv(toolsets="skills,memory,web", ignore_rules=False)
+    assert member[member.index("--toolsets") + 1] == "web"
+    assert "--ignore-rules" in member  # MEMORY.md/USER.md never load into a member run
+
+    owner = await argv(toolsets=None, ignore_rules=False, owner_run=True)
+    assert "memory" in owner[owner.index("--toolsets") + 1].split(",")
+    assert "--ignore-rules" not in owner
