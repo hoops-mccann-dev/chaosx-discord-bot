@@ -10,7 +10,9 @@ Privacy rules, each covered by tests (`tests/test_account_link.py`):
   private delivery that fails is dropped, never posted publicly instead.
 - Nothing from the state is stored. The one exception is the recurring-error count: an error signature (an
   `UPPER_SNAKE` code, never its message) and a salted hash of the member, so the same fault seen from several
-  members reaches the existing fault filing as a count and a signature only.
+  members reaches the existing fault filing as a count and a signature only. The accounts service keeps the
+  last page and setup step from the web/app chat while sharing is on (it clears them when sharing stops or
+  Discord is unlinked); the bot only reads them in the private answer.
 - This path never touches the anonymous usage totals (`usage_totals`), which have their own switch.
 """
 
@@ -49,17 +51,28 @@ HELP_QUESTION = re.compile(
 
 LINK_HINT = (
     "Tip: if you link your HOI4 Factory account to Discord and turn on \"Let ChaosX Bot see my setup state\" "
-    f"on {ACCOUNT_PAGE}, I can see where your setup stopped and answer you privately without you explaining it. "
+    f"on {ACCOUNT_PAGE}, I can see where you left off in Setup and answer you privately without you explaining it. "
     "I only say this once."
 )
 
 PRIVATE_SYSTEM = (
     "You are ChaosX, helping one member privately with HOI4 Agentic Setup and the HOI4 Factory tools. "
     "Their setup state below was shared by them for this question. Use it to give concrete next steps for their "
-    "situation, in at most 8 short lines. Do not repeat the general answer they already got; add what their state "
-    "changes. If the state and the docs do not tell you the cause, say you do not know and what to send instead. "
-    "Never invent tool behaviour."
+    "situation, in at most 8 short lines. If a last website/app page and setup step is shown, start from where "
+    "they left off and name it, so they do not have to repeat it. Do not repeat the general answer they already "
+    "got; add what their state changes. If the state and the docs do not tell you the cause, say you do not know "
+    "and what to send instead. Never invent tool behaviour."
 )
+
+# Bounded context fields the accounts service keeps for the last assistant page (and updated_at).
+LAST_CONTEXT_KEYS = (
+    "surface", "page", "step", "project_id", "app_version", "os", "last_error", "updated_at",
+)
+SURFACE_NAMES = {
+    "site": "the hoi4factory.app website",
+    "web": "the web edition of HOI4 Agentic Setup",
+    "desktop": "the desktop HOI4 Agentic Setup app",
+}
 
 
 @dataclass(frozen=True)
@@ -69,12 +82,24 @@ class SupportState:
     display_name: str = ""
     projects: list[dict[str, Any]] = field(default_factory=list)
     preferences: dict[str, Any] = field(default_factory=dict)
+    last_assistant: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "SupportState":
         projects = [p for p in (payload.get("projects") or []) if isinstance(p, dict)]
         prefs = payload.get("preferences") if isinstance(payload.get("preferences"), dict) else {}
-        return cls(display_name=str(payload.get("display_name") or ""), projects=projects, preferences=prefs)
+        last = payload.get("last_assistant") if isinstance(payload.get("last_assistant"), dict) else {}
+        last = {
+            key: str(last[key]).strip()[:100]
+            for key in LAST_CONTEXT_KEYS
+            if isinstance(last.get(key), str) and str(last.get(key)).strip()
+        }
+        return cls(
+            display_name=str(payload.get("display_name") or ""),
+            projects=projects,
+            preferences=prefs,
+            last_assistant=last,
+        )
 
     def states(self) -> list[dict[str, Any]]:
         return [p["support_state"] for p in self.projects if isinstance(p.get("support_state"), dict)]
@@ -95,6 +120,7 @@ class SupportState:
 
         walk(self.display_name)
         walk(self.preferences)
+        walk(self.last_assistant)
         for project in self.projects:
             walk(project.get("name"))
             walk(project.get("mod_folder"))
@@ -122,9 +148,42 @@ class SupportState:
                     out.append((signature, step if STEP.match(step) else "unknown", version))
         return out
 
+    def last_assistant_line(self) -> str:
+        """Where the member last was in the web/app chat, as one private prompt line (empty when absent)."""
+        ctx = self.last_assistant
+        if not ctx:
+            return ""
+        parts: list[str] = []
+        surface = str(ctx.get("surface") or "")
+        if surface:
+            parts.append(SURFACE_NAMES.get(surface, surface))
+        page = str(ctx.get("page") or "")
+        if page:
+            parts.append(f"page `{page}`")
+        step = str(ctx.get("step") or (page[5:] if page.startswith("step:") else ""))
+        if step:
+            parts.append(f"setup step `{step}`")
+        for key, label in (("app_version", "app version"), ("os", "OS"), ("project_id", "project id")):
+            value = str(ctx.get(key) or "")
+            if value:
+                parts.append(f"{label} {value}")
+        error = str(ctx.get("last_error") or "")
+        if error and CODE.match(error):
+            parts.append(f"error on their screen {error}")
+        when = str(ctx.get("updated_at") or "")
+        age = _age_text(when)
+        if age:
+            parts.append(age)
+        elif when:
+            parts.append(f"at {when}")
+        return ("Last on the website/app: " + ", ".join(parts) + ".") if parts else ""
+
     def prompt_block(self) -> str:
         """The state as prompt material for the private answer only."""
         lines = ["Their shared setup state (private, from their HOI4 Factory account):"]
+        last = self.last_assistant_line()
+        if last:
+            lines.append(last)
         if not self.states():
             lines.append("- No synced project has a setup state yet.")
         for project in self.projects:
@@ -300,6 +359,26 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _age_text(stamp: str) -> str:
+    """A short '12 minutes ago' for an ISO timestamp, or '' when it is missing or unreadable."""
+    try:
+        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return ""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    seconds = (datetime.now(timezone.utc) - when).total_seconds()
+    if seconds < 90:
+        return "just now" if seconds >= 0 else ""
+    minutes = int(seconds // 60)
+    if minutes < 120:
+        return f"{minutes} minutes ago"
+    hours = int(minutes // 60)
+    if hours < 48:
+        return f"{hours} hours ago"
+    return f"{hours // 24} days ago"
+
+
 def fault_signature(signature: str, step: str, version: str):
     """The recurring Setup error as a tool-fault signature: tool, version, step and code, nothing else."""
     from .tool_faults import FaultSignature
@@ -371,14 +450,16 @@ def link_status_text(shared: bool | None) -> str:
     return (
         f"{state}\n\n"
         f"Link or manage it on {ACCOUNT_PAGE} (Profile, Discord). Linking lets me know who you are. "
-        "With \"Let ChaosX Bot see my setup state\" on, I read your setup progress, chosen tools and recent errors "
-        "only when you ask me for help, and I answer with it only privately. Your account page lists every read.\n"
+        "With \"Let ChaosX Bot see my setup state\" on, I read your setup progress, chosen tools, recent errors "
+        "and the page or setup step you were last on in the website or app, only when you ask me for help, and "
+        "I answer with it only privately. Your account page lists every read.\n"
         "This is separate from the anonymous usage totals (`/usage-data`), which have their own switch."
     )
 
 
 UNLINK_TEXT = (
-    f"Unlinking is done on {ACCOUNT_PAGE}: Profile, Discord, Unlink. It also turns sharing off. To keep the link but "
-    "stop me reading your setup state, turn off \"Let ChaosX Bot see my setup state\" there; it takes effect at once. "
-    "I keep no copy of your setup state, so there is nothing for me to delete here."
+    f"Unlinking is done on {ACCOUNT_PAGE}: Profile, Discord, Unlink. It also turns sharing off and clears the "
+    "last page I could see. To keep the link but stop me reading your setup state, turn off \"Let ChaosX Bot "
+    "see my setup state\" there; it takes effect at once. I keep no copy of your setup state, so there is "
+    "nothing for me to delete here."
 )
