@@ -33,7 +33,7 @@ OFFICIAL_RESOURCES: tuple[Resource, ...] = (
     Resource(
         key="donate",
         label="Donation page (Ko-fi)",
-        url="https://ko-fi.com/klimpaskov",
+        url="https://ko-fi.com/hoopsmccann",
         when="if someone wants to support the mod's development",
     ),
     Resource(
