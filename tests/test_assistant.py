@@ -205,6 +205,17 @@ def test_delete_and_retention(tmp_path):
     assert store.thread([assistant.account_key("acc_1"), assistant.discord_key(98765)]) == []
 
 
+def test_page_context_block_includes_step_and_known_fields():
+    block = assistant.page_context_block({
+        "surface": "web", "page": "step:components", "step": "components", "os": "web",
+        "app_version": "1.0.0", "last_error": "NODE_UNSUPPORTED",
+    })
+    assert "web edition of HOI4 Agentic Setup" in block
+    assert "Current page or step: step:components" in block and "Setup step: components" in block
+    assert "App version: 1.0.0" in block and "NODE_UNSUPPORTED" in block
+    assert assistant.page_context_block({"surface": "desktop", "step": "x" * 80}).count("x") <= 40
+
+
 def test_web_answer_uses_the_discord_ask_path(monkeypatch):
     """The web reply goes through the same prompt builder, boundary and ask model as Discord /ask."""
     from chaosx_bot import bot as bot_module

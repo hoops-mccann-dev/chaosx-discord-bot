@@ -9,7 +9,8 @@ one conversation; the conversation route without a chat id still joins every web
 
 Rules, each covered by `tests/test_assistant.py`:
 - The answer path is the Discord ask path: the same prompt builder, boundary, knowledge base and model.
-- The support state is used only when the request says sharing is on and carries it, and it is never stored.
+- The support state is used only when the request says sharing is on and carries it, and the bot never stores it
+  (the accounts service keeps the last bounded page/step while sharing is on).
 - Per-account hourly and daily limits and a service-wide daily cap bound what open web chat can cost. Discord is
   unlimited, and the daily cap message says so with the invite.
 - A chat answers only to its owner (another owner's chat id is 404), and the model sees only that chat's history.
@@ -302,6 +303,9 @@ def page_context_block(context: dict[str, Any]) -> str:
     page = str(context.get("page") or "")[:100]
     if page:
         parts.append(f"Current page or step: {page}.")
+    step = str(context.get("step") or "")[:40]
+    if step:
+        parts.append(f"Setup step: {step}.")
     for key, name in (("app_version", "App version"), ("os", "OS family")):
         value = str(context.get(key) or "")[:40]
         if value:

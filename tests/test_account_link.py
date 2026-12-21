@@ -20,6 +20,16 @@ STATE_PAYLOAD: dict[str, Any] = {
     "display_name": "Zorblax Quentworth",
     "linked_at": "2026-12-20T10:00:00Z",
     "preferences": {"default_client": "claude_code", "theme_choice": "midnight-lagoon"},
+    "last_assistant": {
+        "surface": "web",
+        "page": "step:components",
+        "step": "components",
+        "project_id": "ctx-proj-77",
+        "app_version": "1.0.0",
+        "os": "web",
+        "last_error": "NODE_UNSUPPORTED",
+        "updated_at": "2026-12-20T09:05:00Z",
+    },
     "projects": [
         {
             "name": "Frostmarch Overhaul",
@@ -51,7 +61,7 @@ STATE_PAYLOAD: dict[str, Any] = {
 
 PRIVATE_FIELDS = [
     "Zorblax Quentworth", "Frostmarch Overhaul", "frostmarch_overhaul_dev", "frost themed alternate history",
-    "qrystal-node", "Plimbo", "Vellichor", "midnight-lagoon",
+    "qrystal-node", "Plimbo", "Vellichor", "midnight-lagoon", "step:components", "ctx-proj-77",
 ]
 
 
@@ -284,6 +294,57 @@ def test_recurring_signature_reaches_fault_store_only_from_several_members(tmp_p
 def test_link_status_text(shared, needle):
     text = account_link.link_status_text(shared)
     assert needle in text and account_link.ACCOUNT_PAGE in text and "/usage-data" in text
+    assert "page or setup step you were last on" in text
+
+
+def test_last_assistant_context_is_read_and_shown_in_the_private_prompt():
+    state = SupportState.from_payload(STATE_PAYLOAD)
+    assert state.last_assistant["page"] == "step:components"
+    assert state.last_assistant["step"] == "components"
+    line = state.last_assistant_line()
+    assert "Last on the website/app:" in line
+    assert "the web edition of HOI4 Agentic Setup" in line
+    assert "page `step:components`" in line and "setup step `components`" in line
+    assert "error on their screen NODE_UNSUPPORTED" in line
+    assert "Last on the website/app:" in state.prompt_block()
+    # The context values join the private values so the public guard scrubs them too.
+    values = state.private_values()
+    assert "ctx-proj-77" in values and "step:components" in values
+    # Missing, malformed or unbounded context is ignored or bounded.
+    bare = SupportState.from_payload({"display_name": "x", "last_assistant": ["not", "an", "object"]})
+    assert bare.last_assistant == {} and bare.last_assistant_line() == ""
+    odd = SupportState.from_payload({
+        "display_name": "x",
+        "last_assistant": {"page": "p" * 500, "evil": "kept", "os": 7, "last_error": "not a code"},
+    })
+    assert odd.last_assistant["page"] == "p" * 100
+    assert "evil" not in odd.last_assistant and "os" not in odd.last_assistant
+    assert "error on their screen" not in odd.last_assistant_line()
+
+
+def test_private_followup_uses_last_page_step_and_error(tmp_path):
+    """The Discord help follow-up sees the last web/app page, step and error in the private prompt only."""
+    seen: list[tuple[str, str]] = []
+
+    async def model(system: str, prompt: str) -> str:
+        seen.append((system, prompt))
+        return "You stopped on the components step; fix the Node error first."
+
+    out = Recorder()
+    client = AccountsClient("https://x.test", "", token="t", fetch=fetcher(200, STATE_PAYLOAD))
+    result = run(account_link.setup_aware_followup(
+        client=client, store=LinkStore(tmp_path / "db.sqlite"), user_id=7,
+        question="Setup is stuck, help?", public_answer="General steps.", context="help-thread",
+        model=model, send_private=out.send,
+    ))
+    assert result == "answered"
+    system, prompt = seen[0]
+    assert "last website/app page" in system
+    assert "Last on the website/app:" in prompt
+    assert "step:components" in prompt and "setup step `components`" in prompt
+    assert "NODE_UNSUPPORTED" in prompt
+    # Still private only: one DM, never a public post.
+    assert len(out.private) == 1 and "components step" in out.private[0]
 
 
 def test_token_file_that_appears_later_is_picked_up(tmp_path):
