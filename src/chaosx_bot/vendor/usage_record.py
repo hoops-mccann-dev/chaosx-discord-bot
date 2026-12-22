@@ -25,7 +25,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 SCHEMA = "usage-record/1"
 VERSION = "1.0.0"
-ENDPOINT = os.environ.get("HOI4_USAGE_ENDPOINT", "https://hoi4-improvement-loop.klimpaskov1-3892.workers.dev/v1/records")
+ENDPOINT = os.environ.get("HOI4_USAGE_ENDPOINT", "https://hoi4-improvement-loop.hoops-mccann-dev1-3892.workers.dev/v1/records")
 SETTING = "share_usage_data"
 MAX_BYTES = 4096
 NOTE_MAX = 160
