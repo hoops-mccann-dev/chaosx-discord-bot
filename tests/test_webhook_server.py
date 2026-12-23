@@ -20,11 +20,11 @@ def test_github_signature_validation():
 def test_pr_summary_key_is_stable():
     action, card_key, summary, body = summarize_github_event('pull_request', {
         'action': 'ready_for_review',
-        'repository': {'full_name': 'hoops-mccann-dev/Chaos-Redux'},
+        'repository': {'full_name': 'hoopsmc/Chaos-Redux'},
         'pull_request': {'number': 12, 'title': 'Add zombies', 'html_url': 'https://example/pr/12', 'draft': False, 'merged': False, 'state': 'open'},
     })
     assert action == 'ready_for_review'
-    assert card_key == 'github:pr:hoops-mccann-dev/Chaos-Redux:12'
+    assert card_key == 'github:pr:hoopsmc/Chaos-Redux:12'
     assert 'Add zombies' in summary
     assert 'https://example/pr/12' in body
 

@@ -125,7 +125,7 @@ async def test_collect_facts_uses_commits_since_the_previous_announcement(git_re
 
     facts = await collect_announcement_facts(
         repo=git_repo,
-        github_repo="hoops-mccann-dev/Chaos-Redux",
+        github_repo="hoopsmc/Chaos-Redux",
         topic="0.2 is out",
         previous_head=previous_head,
         previous_version="0.1",
@@ -141,7 +141,7 @@ async def test_collect_facts_without_history_falls_back_to_notable_commits(tmp_p
     repo = tmp_path / "empty"
     repo.mkdir()
     facts = await collect_announcement_facts(
-        repo=repo, github_repo="hoops-mccann-dev/Chaos-Redux", topic="", previous_head=""
+        repo=repo, github_repo="hoopsmc/Chaos-Redux", topic="", previous_head=""
     )
     assert facts.version == ""
     assert facts.commits == []

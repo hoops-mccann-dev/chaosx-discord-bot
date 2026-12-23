@@ -15,7 +15,7 @@ from typing import Any
 import aiohttp
 
 DISCORD_API_BASE = "https://discord.com/api/v10"
-DISCORD_BOT_UA = "DiscordBot (https://github.com/hoops-mccann-dev/chaosx-discord-bot, 0.1.0)"
+DISCORD_BOT_UA = "DiscordBot (https://github.com/hoopsmc/chaosx-discord-bot, 0.1.0)"
 RULES_REFRESH_TTL_S = 6 * 3600
 RULES_FETCH_LIMIT = 10
 

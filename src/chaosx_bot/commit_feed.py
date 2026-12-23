@@ -36,19 +36,19 @@ MESSAGE_PREVIEW = 50
 # hoi4-live-log diagnostics dump are left out on purpose. Override with CHAOSX_COMMIT_FEED_REPOS.
 DEFAULT_REPOS = ",".join(
     (
-        "hoops-mccann-dev/Chaos-Redux=Chaos Redux",
-        "hoops-mccann-dev/zin=ZIN",
-        "hoops-mccann-dev/ChaosX-Music=ChaosX Music",
-        "hoops-mccann-dev/ireland_total_overhaul=Ireland Total Overhaul",
-        "hoops-mccann-dev/HOI4-Mod-Setup=HOI4 Agentic Setup",
-        "hoops-mccann-dev/Agentic-HOI4-Modding=Agentic HOI4 Modding",
-        "hoops-mccann-dev/hoi4-agent-tools=HOI4 Agent Tools",
-        "hoops-mccann-dev/HOI4-Live-Tools=HOI4 Live Tools",
-        "hoops-mccann-dev/hoi4-engine-accelerator=HOI4 Engine Accelerator",
-        "hoops-mccann-dev/hoi4-imagegen-mcp=hoi4-imagegen",
-        "hoops-mccann-dev/comfyui-hoi4-portraits=ComfyUI HOI4 portraits",
-        "hoops-mccann-dev/hoi4-factory=HOI4 Factory",
-        "hoops-mccann-dev/chaosx-discord-bot=ChaosX bot",
+        "hoopsmc/Chaos-Redux=Chaos Redux",
+        "hoopsmc/zin=ZIN",
+        "hoopsmc/ChaosX-Music=ChaosX Music",
+        "hoopsmc/ireland_total_overhaul=Ireland Total Overhaul",
+        "hoopsmc/HOI4-Mod-Setup=HOI4 Agentic Setup",
+        "hoopsmc/Agentic-HOI4-Modding=Agentic HOI4 Modding",
+        "hoopsmc/hoi4-agent-tools=HOI4 Agent Tools",
+        "hoopsmc/HOI4-Live-Tools=HOI4 Live Tools",
+        "hoopsmc/hoi4-engine-accelerator=HOI4 Engine Accelerator",
+        "hoopsmc/hoi4-imagegen-mcp=hoi4-imagegen",
+        "hoopsmc/comfyui-hoi4-portraits=ComfyUI HOI4 portraits",
+        "hoopsmc/hoi4-factory=HOI4 Factory",
+        "hoopsmc/chaosx-discord-bot=ChaosX bot",
     )
 )
 

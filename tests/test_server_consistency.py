@@ -276,7 +276,7 @@ def test_bot_registers_the_issues_sticky_spec():
 
 async def test_issue_form_submit_does_not_announce_in_the_channel(monkeypatch):
     async def fake_submit(*_args, **_kwargs):
-        return True, "https://github.com/hoops-mccann-dev/Chaos-Redux/issues/1", "title"
+        return True, "https://github.com/hoopsmc/Chaos-Redux/issues/1", "title"
 
     monkeypatch.setattr(bot_module, "submit_validated_issue", fake_submit)
     bot = _bot()
@@ -374,13 +374,13 @@ async def test_preview_without_query_asks_for_one():
 
 def test_tool_section_lists_every_tool_with_links():
     releases = {
-        "mod-setup": {"tag": "v1.4.0", "url": "https://github.com/hoops-mccann-dev/HOI4-Mod-Setup/releases/tag/v1.4.0",
+        "mod-setup": {"tag": "v1.4.0", "url": "https://github.com/hoopsmc/HOI4-Mod-Setup/releases/tag/v1.4.0",
                       "published_at": "2026-11-20T10:00:00Z"},
         "imagegen": None,
     }
     text = tool_releases.render_section(releases)
     assert text.startswith("### Modding tools")
-    assert "**HOI4 Agentic Setup** — [v1.4.0](<https://github.com/hoops-mccann-dev/HOI4-Mod-Setup/releases/tag/v1.4.0>) · 2026-11-20" in text
+    assert "**HOI4 Agentic Setup** — [v1.4.0](<https://github.com/hoopsmc/HOI4-Mod-Setup/releases/tag/v1.4.0>) · 2026-11-20" in text
     assert "**hoi4-imagegen** — no release yet" in text
     for project in tool_releases.tool_projects():
         assert project.repo in text or project.key == "mod-setup"

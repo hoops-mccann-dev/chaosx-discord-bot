@@ -33,13 +33,13 @@ OFFICIAL_RESOURCES: tuple[Resource, ...] = (
     Resource(
         key="donate",
         label="Donation page (Ko-fi)",
-        url="https://ko-fi.com/hoops-mccann-dev",
+        url="https://ko-fi.com/hoopsmccann",
         when="if someone wants to support the mod's development",
     ),
     Resource(
         key="github",
         label="Chaos Redux repository",
-        url="https://github.com/hoops-mccann-dev/Chaos-Redux",
+        url="https://github.com/hoopsmc/Chaos-Redux",
         when="browsing the mod's source, reporting issues, or contributing",
     ),
     Resource(
@@ -63,31 +63,31 @@ OFFICIAL_RESOURCES: tuple[Resource, ...] = (
     Resource(
         key="hoi4-agent-tools",
         label="HOI4 Agent Tools (MCP server for modding agents)",
-        url="https://github.com/hoops-mccann-dev/hoi4-agent-tools",
+        url="https://github.com/hoopsmc/hoi4-agent-tools",
         when="the agent tooling behind focus-tree, event-chain and scripted-GUI previews, plus map/tech/probability inspection",
     ),
     Resource(
         key="hoi4-live-tools",
         label="HOI4 Live Tools (MCP server that plays/tests the mod)",
-        url="https://github.com/hoops-mccann-dev/HOI4-Live-Tools",
+        url="https://github.com/hoopsmc/HOI4-Live-Tools",
         when="letting a coding agent launch HOI4, drive the game and test a mod build",
     ),
     Resource(
         key="hoi4-mod-setup",
         label="HOI4 Agentic Setup (AI-ready mod scaffold)",
-        url="https://github.com/hoops-mccann-dev/HOI4-Mod-Setup",
+        url="https://github.com/hoopsmc/HOI4-Mod-Setup",
         when="preparing a HOI4 mod for AI-assisted development (desktop app and browser edition)",
     ),
     Resource(
         key="agentic-modding",
         label="Agentic HOI4 Modding (agent kit)",
-        url="https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding",
+        url="https://github.com/hoopsmc/Agentic-HOI4-Modding",
         when="the skills, rules and workflows for using coding agents on HOI4 mods",
     ),
     Resource(
         key="comfyui-portraits",
         label="ComfyUI HOI4 portraits (workflow pack)",
-        url="https://github.com/hoops-mccann-dev/comfyui-hoi4-portraits",
+        url="https://github.com/hoopsmc/comfyui-hoi4-portraits",
         when="identity-preserving portrait workflows for ComfyUI",
     ),
     Resource(
@@ -105,7 +105,7 @@ OFFICIAL_RESOURCES: tuple[Resource, ...] = (
     Resource(
         key="agentic-guide",
         label="Agentic HOI4 Modding guide",
-        url="https://hoops-mccann-dev.github.io/Agentic-HOI4-Modding/",
+        url="https://hoopsmc.github.io/Agentic-HOI4-Modding/",
         when="setting up an agent on a mod and looking up the skills, workflows and tools",
     ),
     Resource(
