@@ -42,7 +42,7 @@ _OFFICIAL_PREFIXES = tuple(
             "https://github.com/hoopsmc",
             "https://hoopsmc.github.io",
             "https://www.youtube.com/@chaosredux",
-            "https://ko-fi.com/hoops-mccann-dev",
+            "https://ko-fi.com/hoopsmccann",
             "https://huggingface.co/hoops-mccann",
             "https://discord.gg/raxesgct2t",
         },
