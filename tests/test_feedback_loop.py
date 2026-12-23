@@ -158,13 +158,13 @@ def test_backfill_finds_addressed_feedback_and_writes_through_storage(tmp_path):
 def test_record_issue_parses_gh_output(tmp_path):
     db = tmp_path / "i.db"
     assert feedback_loop.record_issue(
-        db, url_text="https://github.com/hoops-mccann-dev/HOI4-Mod-Setup/issues/12\n", title="[Bug] Repair hangs",
+        db, url_text="https://github.com/hoopsmc/HOI4-Mod-Setup/issues/12\n", title="[Bug] Repair hangs",
         project_key="mod-setup", reporter_id=7, channel_id=HELP, source="manual",
     )
     assert feedback_loop.record_issue(db, url_text="gh failed", title="x", project_key="x", reporter_id=7,
                                       channel_id=None, source="auto") == 0
     rows = feedback_loop.issues_to_check(db)
-    assert len(rows) == 1 and rows[0]["repo"] == "hoops-mccann-dev/HOI4-Mod-Setup" and rows[0]["number"] == 12
+    assert len(rows) == 1 and rows[0]["repo"] == "hoopsmc/HOI4-Mod-Setup" and rows[0]["number"] == 12
     assert feedback_loop.fixed_dm_text(title="[Bug] Repair hangs", project_name="HOI4 Agentic Setup", url="U") == (
         'The problem you reported, "Repair hangs" for HOI4 Agentic Setup, was closed as fixed: U. If it still happens with the newest version, say so in #help-center.'
     )
@@ -174,7 +174,7 @@ def test_issue_followup_dms_once_and_never_posts(tmp_path):
     db = tmp_path / "i.db"
     for number, reporter in ((1, 7), (2, 8), (3, 9), (4, 10), (5, 11)):
         feedback_loop.record_issue(
-            db, url_text=f"https://github.com/hoops-mccann-dev/HOI4-Live-Tools/issues/{number}", title=f"[Bug] Issue {number}",
+            db, url_text=f"https://github.com/hoopsmc/HOI4-Live-Tools/issues/{number}", title=f"[Bug] Issue {number}",
             project_key="live-tools", reporter_id=reporter, channel_id=HELP, source="auto",
         )
     states = {
@@ -196,7 +196,7 @@ def test_issue_followup_dms_once_and_never_posts(tmp_path):
     summary = asyncio.run(feedback_loop.run_issue_followup(db, fetch_state=fetch, send_dm=send))
     assert summary.fixed == 2 and summary.dm_sent == 1 and summary.dm_closed == 1
     assert summary.closed_other == 1 and summary.errors == 1
-    assert sent[0] == (7, 'The problem you reported, "Issue 1" for HOI4 Live Tools (MCP), was closed as fixed: https://github.com/hoops-mccann-dev/HOI4-Live-Tools/issues/1. If it still happens with the newest version, say so in #help-center.')
+    assert sent[0] == (7, 'The problem you reported, "Issue 1" for HOI4 Live Tools (MCP), was closed as fixed: https://github.com/hoopsmc/HOI4-Live-Tools/issues/1. If it still happens with the newest version, say so in #help-center.')
     sent.clear()
     summary = asyncio.run(feedback_loop.run_issue_followup(db, fetch_state=fetch, send_dm=send))
     assert sent == [] and summary.checked == 2  # only the still-open issue and the failed lookup are re-checked

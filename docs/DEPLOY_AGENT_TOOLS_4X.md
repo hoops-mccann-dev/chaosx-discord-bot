@@ -26,7 +26,7 @@ Add `"gameRoot": "<installed Hearts of Iron IV folder>"` if the VPS has the game
 
 ## 4. The ChaosX plugin
 
-The two private tools live in the vault, not in npm: `hoi4-agent-tools-plugin/chaosx-plugin.mjs` in `hoops-mccann-dev/chaos-redux-vault` (merged to its `main`, commit `f6809c2`). The bot lists the file in the `plugins` key of the isolated config it writes for each session.
+The two private tools live in the vault, not in npm: `hoi4-agent-tools-plugin/chaosx-plugin.mjs` in `hoopsmc/chaos-redux-vault` (merged to its `main`, commit `f6809c2`). The bot lists the file in the `plugins` key of the isolated config it writes for each session.
 
 - On the VPS, pull the vault so that `$OBSIDIAN_VAULT_PATH/hoi4-agent-tools-plugin/chaosx-plugin.mjs` exists. The file must be a regular file, not a symlink.
 - Without it the bot still starts and logs a warning (`HOI4 Agent Tools plugin not found at ...`). Focus trees render without the flag and leader pictures beside them, and scripted-GUI previews cache on the source file's stat with a 6-hour expiry instead of the exact revision.

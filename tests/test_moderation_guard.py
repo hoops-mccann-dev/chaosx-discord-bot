@@ -27,7 +27,7 @@ def test_same_link_across_channels_is_a_raid():
 
 
 def test_one_link_is_not_a_raid():
-    assert guard.analyse([msg(1, 10, content="look at https://github.com/hoops-mccann-dev/Chaos-Redux")]).action == "none"
+    assert guard.analyse([msg(1, 10, content="look at https://github.com/hoopsmc/Chaos-Redux")]).action == "none"
 
 
 def test_repeated_identical_messages_across_channels_ban():

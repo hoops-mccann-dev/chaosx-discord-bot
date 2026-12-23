@@ -59,7 +59,7 @@ def make_bot(tmp_path: Path, **overrides):
     settings = dict(
         owner_id=OWNER_ID, issue_drafts_enabled=True, issue_drafts_channel_id=REVIEW_CHANNEL,
         issue_drafts_member_daily_cap=3, issue_drafts_daily_cap=20, issue_drafts_routes=issue_drafts.DEFAULT_ROUTES,
-        db_path=tmp_path / "bot.db", github_repo="hoops-mccann-dev/Chaos-Redux",
+        db_path=tmp_path / "bot.db", github_repo="hoopsmc/Chaos-Redux",
     )
     settings.update(overrides)
     channels = {REVIEW_CHANNEL: Channel(REVIEW_CHANNEL), MEMBER_CHANNEL: Channel(MEMBER_CHANNEL)}
@@ -127,10 +127,10 @@ def test_a_bug_is_drafted_for_its_tool_and_posted_for_review(tmp_path):
     outcome = recognise(bot, model(BUG))
     assert outcome.status == "drafted" and outcome.kind == "bug" and outcome.project_key == "agent-tools"
     draft = bot.issue_draft_store.get(outcome.draft_id)
-    assert draft["repo"] == "hoops-mccann-dev/hoi4-agent-tools" and draft["action"] == "issue" and draft["state"] == "pending"
+    assert draft["repo"] == "hoopsmc/hoi4-agent-tools" and draft["action"] == "issue" and draft["state"] == "pending"
     assert "## Steps to reproduce" in draft["body"] and "Agent Tools 9.9.9" in draft["body"]
     posted = bot.channels[REVIEW_CHANNEL].sent
-    assert len(posted) == 1 and posted[0]["embed"].fields[0].value == "`hoops-mccann-dev/hoi4-agent-tools`"
+    assert len(posted) == 1 and posted[0]["embed"].fields[0].value == "`hoopsmc/hoi4-agent-tools`"
     assert draft["review_message_id"] == 901
     assert bot.channels[MEMBER_CHANNEL].sent == []  # the member hears nothing until the owner files it
 
@@ -140,7 +140,7 @@ def test_an_idea_is_drafted_as_an_enhancement(tmp_path):
     outcome = recognise(bot, model(IDEA), text="It would be great if setup let me pick the mod folder")
     draft = bot.issue_draft_store.get(outcome.draft_id)
     assert outcome.kind == "enhancement" and draft["kind"] == "enhancement"
-    assert draft["repo"] == "hoops-mccann-dev/HOI4-Mod-Setup"
+    assert draft["repo"] == "hoopsmc/HOI4-Mod-Setup"
     assert "## What is wanted" in draft["body"] and "## Expected" not in draft["body"]
     embed = bot.channels[REVIEW_CHANNEL].sent[0]["embed"]
     assert any(f.name == "Kind and label" and "`enhancement`" in f.value for f in embed.fields)
@@ -162,15 +162,15 @@ def test_report_kind_choice_wins_over_the_model_and_tool_choice_routes():
 def test_routing_table_covers_every_tool_and_drops_bad_entries():
     routes = issue_drafts.parse_routes(issue_drafts.DEFAULT_ROUTES)
     assert routes == {
-        "mod-setup": "hoops-mccann-dev/HOI4-Mod-Setup",
-        "agent-tools": "hoops-mccann-dev/hoi4-agent-tools",
-        "imagegen": "hoops-mccann-dev/hoi4-imagegen-mcp",
-        "agentic-modding": "hoops-mccann-dev/Agentic-HOI4-Modding",
-        "live-tools": "hoops-mccann-dev/HOI4-Live-Tools",
-        "hoi4-factory": "hoops-mccann-dev/hoi4-factory",
-        "chaosx": "hoops-mccann-dev/chaosx-discord-bot",
-        "chaos-redux": "hoops-mccann-dev/Chaos-Redux",
-        "comfyui-portraits": "hoops-mccann-dev/comfyui-hoi4-portraits",
+        "mod-setup": "hoopsmc/HOI4-Mod-Setup",
+        "agent-tools": "hoopsmc/hoi4-agent-tools",
+        "imagegen": "hoopsmc/hoi4-imagegen-mcp",
+        "agentic-modding": "hoopsmc/Agentic-HOI4-Modding",
+        "live-tools": "hoopsmc/HOI4-Live-Tools",
+        "hoi4-factory": "hoopsmc/hoi4-factory",
+        "chaosx": "hoopsmc/chaosx-discord-bot",
+        "chaos-redux": "hoopsmc/Chaos-Redux",
+        "comfyui-portraits": "hoopsmc/comfyui-hoi4-portraits",
     }
     assert set(routes) <= set(projects.BY_KEY)
     assert issue_drafts.parse_routes("imagegen=example/fork, unknown=a/b, live-tools=not a repo") == {
@@ -210,7 +210,7 @@ def test_no_second_question(tmp_path):
 
 def test_an_open_duplicate_becomes_a_draft_comment(tmp_path):
     bot = make_bot(tmp_path)
-    open_issue = SimilarGitHubIssue(12, "Focus render stops", "", "https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/12",
+    open_issue = SimilarGitHubIssue(12, "Focus render stops", "", "https://github.com/hoopsmc/hoi4-agent-tools/issues/12",
         "OPEN", 0.9)
     outcome = recognise(bot, model(BUG), found=[open_issue])
     draft = bot.issue_draft_store.get(outcome.draft_id)
@@ -345,10 +345,10 @@ def test_only_the_owner_can_press_the_buttons(tmp_path, monkeypatch, act):
 
 def test_file_creates_the_issue_with_its_label_and_answers_the_member(tmp_path, monkeypatch):
     bot, draft_id = drafted(tmp_path)
-    calls = fake_gh(monkeypatch, (0, "https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/77\n", ""))
+    calls = fake_gh(monkeypatch, (0, "https://github.com/hoopsmc/hoi4-agent-tools/issues/77\n", ""))
     interaction = Interaction(OWNER_ID)
     asyncio.run(issue_drafts.handle_button(bot, interaction, act="file", draft_id=draft_id))
-    assert calls[0][:4] == ["issue", "create", "--repo", "hoops-mccann-dev/hoi4-agent-tools"]
+    assert calls[0][:4] == ["issue", "create", "--repo", "hoopsmc/hoi4-agent-tools"]
     assert calls[0][-2:] == ["--label", "bug"]
     draft = bot.issue_draft_store.get(draft_id)
     assert draft["state"] == "filed" and draft["result_url"].endswith("/issues/77")
@@ -364,10 +364,10 @@ def test_file_creates_the_issue_with_its_label_and_answers_the_member(tmp_path, 
 
 
 def test_file_on_a_duplicate_posts_the_comment(tmp_path, monkeypatch):
-    open_issue = SimilarGitHubIssue(12, "Focus render stops", "", "https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/12",
+    open_issue = SimilarGitHubIssue(12, "Focus render stops", "", "https://github.com/hoopsmc/hoi4-agent-tools/issues/12",
         "OPEN", 0.9)
     bot, draft_id = drafted(tmp_path, found=[open_issue])
-    calls = fake_gh(monkeypatch, (0, "https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/12#issuecomment-1", ""))
+    calls = fake_gh(monkeypatch, (0, "https://github.com/hoopsmc/hoi4-agent-tools/issues/12#issuecomment-1", ""))
     ok, url = asyncio.run(issue_drafts.file_draft(bot, draft_id))
     assert ok and calls[0][:3] == ["issue", "comment", "12"]
     assert "already tracked" in bot.channels[MEMBER_CHANNEL].sent[-1]["content"]
@@ -376,7 +376,7 @@ def test_file_on_a_duplicate_posts_the_comment(tmp_path, monkeypatch):
 def test_a_missing_label_files_without_it(tmp_path, monkeypatch):
     bot, draft_id = drafted(tmp_path, reply=IDEA)
     calls = fake_gh(monkeypatch, (1, "", "could not add label: 'enhancement' not found"),
-        (0, "https://github.com/hoops-mccann-dev/HOI4-Mod-Setup/issues/5", ""))
+        (0, "https://github.com/hoopsmc/HOI4-Mod-Setup/issues/5", ""))
     ok, _url = asyncio.run(issue_drafts.file_draft(bot, draft_id))
     assert ok and "--label" not in calls[1]
     assert "label" in bot.issue_draft_store.get(draft_id)["note"]
@@ -403,10 +403,10 @@ def test_discard_tells_nobody(tmp_path, monkeypatch):
 
 def test_a_report_author_gets_the_link_by_dm(tmp_path, monkeypatch):
     bot, draft_id = drafted(tmp_path, source="report", kind_hint="bug")
-    fake_gh(monkeypatch, (0, "https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/8", ""))
+    fake_gh(monkeypatch, (0, "https://github.com/hoopsmc/hoi4-agent-tools/issues/8", ""))
     asyncio.run(issue_drafts.file_draft(bot, draft_id))
     assert bot.dms == [(MEMBER_ID, issue_drafts.member_text(bot.issue_draft_store.get(draft_id),
-        "https://github.com/hoops-mccann-dev/hoi4-agent-tools/issues/8"))]
+        "https://github.com/hoopsmc/hoi4-agent-tools/issues/8"))]
 
 
 # --- caps and switches ------------------------------------------------------------------------------------------
@@ -538,5 +538,5 @@ def test_the_issue_form_becomes_a_draft_when_review_is_on(tmp_path, monkeypatch)
     ))
     assert ok and result == issue_drafts.REVIEW_TEXT
     draft = bot.issue_draft_store.get(1)
-    assert draft["repo"] == "hoops-mccann-dev/Chaos-Redux" and draft["kind"] == "bug" and draft["source"] == "form"
+    assert draft["repo"] == "hoopsmc/Chaos-Redux" and draft["kind"] == "bug" and draft["source"] == "form"
     assert "marigold" not in draft["body"] and "## Error output" in draft["body"]

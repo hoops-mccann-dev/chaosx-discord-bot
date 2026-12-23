@@ -32,7 +32,7 @@ class Stub:
                 env[k.strip()] = v.strip()
         self.settings = SimpleNamespace(
             db_path=env.get("CHAOSX_DB_PATH", "/home/klim/chaosx-extract/chaosx.db"),
-            github_repo=env.get("CHAOSX_GITHUB_REPO", "hoops-mccann-dev/Chaos-Redux"),
+            github_repo=env.get("CHAOSX_GITHUB_REPO", "hoopsmc/Chaos-Redux"),
             allowed_guild_id=0,
             owner_id=OWNER,
         )

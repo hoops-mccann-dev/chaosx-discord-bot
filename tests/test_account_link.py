@@ -287,7 +287,7 @@ def test_recurring_signature_reaches_fault_store_only_from_several_members(tmp_p
     assert all(h not in {"1", "2", "3"} and len(h) == 20 for h in hashes)
     asked, happened, repro = tool_faults.report_texts(row)
     assert "NODE_UNSUPPORTED" in repro and "Discord" not in repro
-    assert tool_faults.REPO_FOR_TOOL[row["tool"]] == "hoops-mccann-dev/HOI4-Mod-Setup"
+    assert tool_faults.REPO_FOR_TOOL[row["tool"]] == "hoopsmc/HOI4-Mod-Setup"
 
 
 @pytest.mark.parametrize("shared,needle", [(True, "linked"), (False, "cannot see"), (None, "cannot reach")])

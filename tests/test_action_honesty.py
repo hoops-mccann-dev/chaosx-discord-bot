@@ -16,7 +16,7 @@ from chaosx_bot.bot import (
 
 def test_action_requests_route_to_the_tool_enabled_run() -> None:
     assert admin_request_needs_tools(
-        "https://github.com/hoops-mccann-dev/hoi4-imagegen-mcp create a new post in skills tools workflows channel"
+        "https://github.com/hoopsmc/hoi4-imagegen-mcp create a new post in skills tools workflows channel"
     )
     assert admin_request_needs_tools(
         "If you're making GFX for the mod, this is the tooling side of it. remove this and then send the post now"
@@ -34,7 +34,7 @@ def test_plain_questions_stay_on_the_fast_path() -> None:
 
 def test_completion_claims_are_detected() -> None:
     assert claims_completed_action(
-        "Posted in channel:1564173204858085480. **hoi4-imagegen-mcp** — https://github.com/hoops-mccann-dev/hoi4-imagegen-mcp"
+        "Posted in channel:1564173204858085480. **hoi4-imagegen-mcp** — https://github.com/hoopsmc/hoi4-imagegen-mcp"
     )
     assert claims_completed_action("Removed that line and the post is live in #skills-tools-workflows")
     assert claims_completed_action("The role has been updated for all members.")
