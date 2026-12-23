@@ -50,9 +50,10 @@ HELP_QUESTION = re.compile(
 )
 
 LINK_HINT = (
-    "Tip: if you link your HOI4 Factory account to Discord and turn on \"Let ChaosX Bot see my setup state\" "
-    f"on {ACCOUNT_PAGE}, I can see where you left off in Setup and answer you privately without you explaining it. "
-    "I only say this once."
+    "Tip: log in to your HOI4 Factory account and link Discord — in the app, or at "
+    f"{ACCOUNT_PAGE} (Profile → Discord) — then turn on \"Let ChaosX Bot see my setup state\". "
+    "With that on I can see exactly where you are in Setup and answer you privately without you explaining it "
+    "or sending screenshots. I only say this once."
 )
 
 PRIVATE_SYSTEM = (
@@ -61,7 +62,9 @@ PRIVATE_SYSTEM = (
     "situation, in at most 8 short lines. If a last website/app page and setup step is shown, start from where "
     "they left off and name it, so they do not have to repeat it. Do not repeat the general answer they already "
     "got; add what their state changes. If the state and the docs do not tell you the cause, say you do not know "
-    "and what to send instead. Never invent tool behaviour."
+    "and what to send instead. Never invent tool behaviour. If the shared state is empty (no projects and no "
+    "last page), say in one line that the account is linked but nothing has synced yet, and tell them to be "
+    "signed in to the app with that account with \"Let ChaosX Bot see my setup state\" turned on, then ask again."
 )
 
 # Bounded context fields the accounts service keeps for the last assistant page (and updated_at).
