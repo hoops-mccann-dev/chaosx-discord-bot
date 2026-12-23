@@ -8915,14 +8915,20 @@ async def _resolve_mod_notice(notice, *, act: str, actor_id: int, steps: list[st
 async def handle_moderation_quick_action(
     bot, interaction: discord.Interaction, *, act: str, user_id: int, channel_id: int, message_id: int, rule: str
 ) -> None:
+    # Acknowledge first: Discord gives a button 3 s to answer, and this host can stall past that (MCP warmup,
+    # swap, a long db write). Everything below answers through the followup, so a slow step can't lose the click.
+    try:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+    except discord.HTTPException:
+        return
     print(f"[guard] quick action click {act} by {interaction.user.id} for {user_id}", flush=True)
     if not mod_quick_allowed(interaction, act, bot.settings.owner_id):
-        await interaction.response.send_message("You do not have permission for that action.", ephemeral=True)
+        await interaction.followup.send("You do not have permission for that action.", ephemeral=True)
         return
     notice = getattr(interaction, "message", None)
     reason = mod_quick_reason(getattr(notice, "content", "") or "")
     if act == "ban":
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Ban <@{user_id}> for **§ {rule or '?'}** — {reason}? This also deletes their last day of messages.",
             view=ModerationBanConfirmView(
                 bot, notice=notice, user_id=user_id, channel_id=channel_id, message_id=message_id, rule=rule, reason=reason
@@ -8931,7 +8937,6 @@ async def handle_moderation_quick_action(
             allowed_mentions=safe_allowed_mentions(),
         )
         return
-    await interaction.response.defer(ephemeral=True, thinking=True)
     steps = await apply_moderation_quick_action(
         bot,
         interaction.guild,
