@@ -321,6 +321,17 @@ class DraftStore:
     def _conn(self):
         conn = _db_connect(self.db_path)
         conn.executescript(SCHEMA)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(issue_drafts)")}
+        if cols and "day" not in cols:
+            # storage.py used to create an unused issue_drafts table with a different shape; CREATE TABLE IF
+            # NOT EXISTS kept that one, so every query here failed on the missing columns. Move it aside (or
+            # drop it when empty, which it always is) and make this module's table.
+            if conn.execute("SELECT COUNT(*) FROM issue_drafts").fetchone()[0]:
+                conn.execute("ALTER TABLE issue_drafts RENAME TO issue_drafts_legacy")
+            else:
+                conn.execute("DROP TABLE issue_drafts")
+            conn.executescript(SCHEMA)
+            conn.commit()
         conn.row_factory = __import__("sqlite3").Row
         return conn
 

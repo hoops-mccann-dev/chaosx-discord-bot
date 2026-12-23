@@ -540,3 +540,24 @@ def test_the_issue_form_becomes_a_draft_when_review_is_on(tmp_path, monkeypatch)
     draft = bot.issue_draft_store.get(1)
     assert draft["repo"] == "hoopsmc/Chaos-Redux" and draft["kind"] == "bug" and draft["source"] == "form"
     assert "marigold" not in draft["body"] and "## Error output" in draft["body"]
+
+
+def test_a_stale_issue_drafts_table_from_storage_is_replaced(tmp_path):
+    """storage.py used to create its own issue_drafts table; the draft store must not trip over it."""
+    import sqlite3
+
+    db_path = tmp_path / "stale.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        "CREATE TABLE issue_drafts (draft_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, actor_id INTEGER NOT NULL,"
+        " guild_id INTEGER, channel_id INTEGER, summary TEXT NOT NULL, body TEXT NOT NULL,"
+        " status TEXT NOT NULL DEFAULT 'draft');"
+    )
+    conn.commit()
+    conn.close()
+
+    store = issue_drafts.DraftStore(db_path)
+    draft_id = store.add(member_id=MEMBER_ID, source="message", kind="bug", project_key="agent-tools",
+                         repo="hoopsmc/hoi4-agent-tools", action="create", title="Render fails", body="x" * 60)
+    assert draft_id == 1
+    assert store.count_day(member_id=MEMBER_ID) == 1

@@ -117,17 +117,6 @@ CREATE TABLE IF NOT EXISTS message_cards (
     updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS issue_drafts (
-    draft_id TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL,
-    actor_id INTEGER NOT NULL,
-    guild_id INTEGER,
-    channel_id INTEGER,
-    summary TEXT NOT NULL,
-    body TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'draft'
-);
-
 CREATE TABLE IF NOT EXISTS playtest_records (
     playtest_id TEXT PRIMARY KEY,
     created_at TEXT NOT NULL,
@@ -840,19 +829,6 @@ class Store:
                 (card_key, destination, title, body[:4000], source_url, now_iso()),
             )
             await db.commit()
-
-    async def create_issue_draft(self, *, draft_id: str, actor_id: int, guild_id: int | None, channel_id: int | None, summary: str, body: str) -> None:
-        async with self._connect() as db:
-            await db.execute(
-                "INSERT OR REPLACE INTO issue_drafts(draft_id, created_at, actor_id, guild_id, channel_id, summary, body, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')",
-                (draft_id, now_iso(), actor_id, guild_id, channel_id, summary[:500], body[:8000]),
-            )
-            await db.commit()
-
-    async def list_issue_drafts(self, limit: int = 10) -> list[tuple]:
-        async with self._connect() as db:
-            cur = await db.execute("SELECT draft_id, created_at, summary, status FROM issue_drafts ORDER BY created_at DESC LIMIT ?", (limit,))
-            return [tuple(row) for row in await cur.fetchall()]
 
     async def update_playtest_schedule(
         self,
