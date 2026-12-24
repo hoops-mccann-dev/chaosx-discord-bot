@@ -2215,8 +2215,8 @@ async def submit_validated_issue(
     if not ai_ok:
         return False, f"AI review did not approve this report yet: {ai_reason}", None
     if issue_drafts.readiness(bot.settings)[0]:
-        # Hoops, 2026-12-20: the bot files nothing publicly by itself. The reviewed form becomes a draft that the
-        # owner files with one click; the member gets the link then.
+        # Hoops, 2026-12-24: the bot files the reports it finds itself — no approval click. A failed filing
+        # leaves the draft in the review channel for the owner.
         outcome = await issue_drafts.draft_from_form(
             bot, member_id=actor_id, guild_id=guild_id, channel_id=channel_id, project_key=project.key,
             issue_type=issue_type, title=title, description=description, steps=steps, expected=expected,
@@ -2224,6 +2224,8 @@ async def submit_validated_issue(
         )
         await bot.store.audit(actor_id=actor_id, guild_id=guild_id, channel_id=channel_id, command="issue draft",
             summary=f"{outcome.status}: {issue_title}")
+        if outcome.status == "filed":
+            return True, outcome.url, issue_title
         if outcome.status == "drafted":
             return True, issue_drafts.REVIEW_TEXT, issue_title
         return False, issue_drafts.form_refusal(outcome), None
@@ -2539,7 +2541,7 @@ class ChaosXBot(discord.Client):
         self.help_center = help_center.HelpCenter()
         # Welcome DMs waiting for onboarding answers, keyed by member id (see _queue_welcome).
         self._pending_welcome: dict[int, asyncio.Task] = {}
-        # Member reports become drafts the owner files with one click (issue_drafts).
+        # Member reports are filed as GitHub issues by issue_drafts (a failed filing waits for the owner).
         self.issue_draft_store = issue_drafts.DraftStore(settings.db_path)
         self.issue_draft_questions = issue_drafts.Questions()
         self.tree = app_commands.CommandTree(self)
@@ -9569,10 +9571,10 @@ async def handle_help_center_message(
 
 
 async def maybe_file_auto_issue(bot: ChaosXBot, message: discord.Message, *, conversation: str, answer: str) -> None:
-    """After a support answer: when the member reported a bug or an idea, draft an issue for the owner's review.
+    """After a support answer: when the member reported a bug or an idea, file an issue for it.
 
-    Nothing is filed here (Hoops, 2026-12-20: the bot files nothing publicly by itself). The draft waits in the
-    private review channel until the owner presses File (issue_drafts); with that channel unset nothing happens.
+    Hoops, 2026-12-24: the bot files the reports it finds itself, no approval click; a failed filing waits in the
+    private review channel for the owner's File button (issue_drafts).
     """
     await draft_member_report(bot, message, text=conversation, answer=answer)
 
@@ -9595,7 +9597,7 @@ async def _issue_draft_completion(bot: ChaosXBot, system: str, prompt: str, acto
 async def draft_member_report(
     bot: ChaosXBot, message: discord.Message, *, text: str, answer: str = ""
 ) -> issue_drafts.Outcome:
-    """Classify one public message and, when it is a report, post a draft for the owner (or ask one question)."""
+    """Classify one public message and, when it is a report, file it (or ask one question)."""
     author_id = message.author.id
     try:
         outcome = await issue_drafts.recognise(
@@ -9617,7 +9619,7 @@ async def draft_member_report(
         print(f"[issue-drafts] recognition failed: {type(exc).__name__}: {exc}", flush=True)
         return issue_drafts.Outcome("none", "error")
     print(f"[issue-drafts] message from {author_id}: {outcome.status} ({outcome.reason})", flush=True)
-    if outcome.status in {"drafted", "question", "privacy", "capped"}:
+    if outcome.status in {"filed", "drafted", "question", "privacy", "capped"}:
         with contextlib.suppress(Exception):
             await bot.store.audit(
                 actor_id=author_id,

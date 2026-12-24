@@ -239,7 +239,7 @@ def render_info_help() -> str:
 
 ### Report or suggest
 - `/issue` — bug, crash or request for the mod or any tool, reviewed and sent to GitHub Issues (or press **Report an issue** in {mention(ISSUES)}).
-- `/report` — a quick bug or idea for any tool, the website or the mod, written up for the maintainer's review.
+- `/report` — a quick bug or idea for any tool, the website or the mod, filed in that project's GitHub Issues.
 - `/suggestion` — turn a rough suggestion into a clear review note.
 - `/event-idea` — submit an event idea (form → private preview → post). `/ideas` — the idea pipeline.
 - `/playtest report` / `/playtest summary` — testing notes.
@@ -279,8 +279,8 @@ Use ChaosX for Chaos Redux event info, scenario info, issue reports, testing not
   - Reaching a tier also colours your name in the server with that tier's colour (the mod's own tier colours).
 
 ### Report or draft feedback
-- `/issue` — report a bug, crash or request for **Chaos Redux or any of the modding tools** (pick the project: the mod, HOI4 Agentic Setup, Agent Tools, Live Tools, hoi4-imagegen, ComfyUI portraits, Agentic HOI4 Modding, or ChaosX). The **Report an issue** button in {mention(ISSUES)} opens the same form. ChaosX reviews the form and checks for duplicates, and the maintainer files it in that project's GitHub Issues. Bug/crash forms ask for the error text (`error.log` lines, or Copy diagnostics for Agentic Setup). Not sure it is a bug? Ask in {hc} first.
-- `/report` — the quick way: pick Bug or Idea and describe it for any tool, the website or the mod in a sentence or two. ChaosX writes it up as an issue draft for the maintainer, and you get the GitHub link once it is filed.
+- `/issue` — report a bug, crash or request for **Chaos Redux or any of the modding tools** (pick the project: the mod, HOI4 Agentic Setup, Agent Tools, Live Tools, hoi4-imagegen, ComfyUI portraits, Agentic HOI4 Modding, or ChaosX). The **Report an issue** button in {mention(ISSUES)} opens the same form. ChaosX reviews the form, checks for duplicates, and files it in that project's GitHub Issues. Bug/crash forms ask for the error text (`error.log` lines, or Copy diagnostics for Agentic Setup). Not sure it is a bug? Ask in {hc} first.
+- `/report` — the quick way: pick Bug or Idea and describe it for any tool, the website or the mod in a sentence or two. ChaosX writes it up and files it as a GitHub issue (a comment when one already covers it), and you get the link.
 - `/suggestion suggestion:<idea>` — uses AI to turn a rough suggestion into a clearer review note.
 - `/event-idea` — opens a short form (the idea plus optional type, cluster, world-end link and evolution stages). The bot drafts it and shows you a private **preview**: `Post to forum` files it, `Edit` reopens the form with your text, `Discard` throws it away. Nothing is saved or posted until you press a button.
   - Filing earns a little chaos; if the idea is accepted into the plan or reaches the mod, the author earns more.

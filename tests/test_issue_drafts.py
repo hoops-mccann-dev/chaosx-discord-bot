@@ -56,8 +56,11 @@ class Channel:
 
 
 def make_bot(tmp_path: Path, **overrides):
+    # issue_drafts_auto_file defaults to False here so the review-channel flow keeps its own tests; the
+    # auto-file tests turn it on explicitly (it is the production default, Hoops 2026-12-24).
     settings = dict(
         owner_id=OWNER_ID, issue_drafts_enabled=True, issue_drafts_channel_id=REVIEW_CHANNEL,
+        issue_drafts_auto_file=False,
         issue_drafts_member_daily_cap=3, issue_drafts_daily_cap=20, issue_drafts_routes=issue_drafts.DEFAULT_ROUTES,
         db_path=tmp_path / "bot.db", github_repo="hoopsmc/Chaos-Redux",
     )
@@ -507,7 +510,7 @@ def test_a_support_answer_makes_a_draft_and_files_nothing(tmp_path, monkeypatch)
     assert len(bot.channels[REVIEW_CHANNEL].sent) == 1
 
 
-def test_the_issue_form_becomes_a_draft_when_review_is_on(tmp_path, monkeypatch):
+def test_the_issue_form_becomes_a_draft_when_auto_file_is_off(tmp_path, monkeypatch):
     from chaosx_bot import bot as bot_module
 
     bot = make_bot(tmp_path)
@@ -520,7 +523,7 @@ def test_the_issue_form_becomes_a_draft_when_review_is_on(tmp_path, monkeypatch)
         return True, "APPROVED: clear", None
 
     async def forbidden(*args, **kwargs):
-        raise AssertionError("the form must not file directly while review is on")
+        raise AssertionError("the form must not file directly while auto-file is off")
 
     audits: list[dict] = []
 
@@ -561,3 +564,84 @@ def test_a_stale_issue_drafts_table_from_storage_is_replaced(tmp_path):
                          repo="hoopsmc/hoi4-agent-tools", action="create", title="Render fails", body="x" * 60)
     assert draft_id == 1
     assert store.count_day(member_id=MEMBER_ID) == 1
+
+
+# --- auto-file (Hoops, 2026-12-24: the bot files the reports it finds itself) -----------------------------------
+
+
+def test_a_recognised_report_is_filed_without_any_click(tmp_path, monkeypatch):
+    bot = make_bot(tmp_path, issue_drafts_auto_file=True)
+    calls = fake_gh(monkeypatch, (0, "https://github.com/hoopsmc/hoi4-agent-tools/issues/77\n", ""))
+    outcome = recognise(bot, model(BUG))
+    assert outcome.status == "filed" and outcome.reason == "issue"
+    assert outcome.url == "https://github.com/hoopsmc/hoi4-agent-tools/issues/77"
+    assert calls[0][:4] == ["issue", "create", "--repo", "hoopsmc/hoi4-agent-tools"]
+    draft = bot.issue_draft_store.get(outcome.draft_id)
+    assert draft["state"] == "filed" and draft["result_url"].endswith("/issues/77")
+    reply = bot.channels[MEMBER_CHANNEL].sent[-1]
+    assert reply["reply_to"] == 55 and "issues/77" in reply["content"]
+    record = bot.channels[REVIEW_CHANNEL].sent[-1]
+    assert record.get("view") is None and "issues/77" in record["embed"].fields[-1].value
+
+
+def test_a_failed_auto_filing_falls_back_to_the_review_channel(tmp_path, monkeypatch):
+    bot = make_bot(tmp_path, issue_drafts_auto_file=True)
+    fake_gh(monkeypatch, (1, "", "HTTP 401"))
+    outcome = recognise(bot, model(BUG))
+    assert outcome.status == "drafted" and outcome.url == ""
+    draft = bot.issue_draft_store.get(outcome.draft_id)
+    assert draft["state"] == "pending" and "HTTP 401" in draft["note"]
+    assert bot.channels[REVIEW_CHANNEL].sent[-1].get("view") is not None  # File / Edit / Discard stay
+    assert bot.channels[MEMBER_CHANNEL].sent == []
+
+
+def test_a_duplicate_report_files_a_comment_automatically(tmp_path, monkeypatch):
+    open_issue = SimilarGitHubIssue(12, "Focus render stops", "", "https://github.com/hoopsmc/hoi4-agent-tools/issues/12",
+        "OPEN", 0.9)
+    bot = make_bot(tmp_path, issue_drafts_auto_file=True)
+    calls = fake_gh(monkeypatch, (0, "https://github.com/hoopsmc/hoi4-agent-tools/issues/12#issuecomment-1", ""))
+    outcome = recognise(bot, model(BUG), found=[open_issue])
+    assert outcome.status == "filed" and outcome.reason == "comment"
+    assert calls[0][:3] == ["issue", "comment", "12"]
+    assert "already tracked" in bot.channels[MEMBER_CHANNEL].sent[-1]["content"]
+
+
+def test_the_report_command_reply_carries_the_filed_link():
+    outcome = issue_drafts.Outcome("filed", "issue", project_key="agent-tools", kind="bug",
+        url="https://github.com/hoopsmc/hoi4-agent-tools/issues/77")
+    reply = issue_drafts.report_reply(outcome)
+    assert "now an issue" in reply and "issues/77" in reply
+
+
+def test_the_issue_form_files_right_away_by_default(tmp_path, monkeypatch):
+    from chaosx_bot import bot as bot_module
+
+    bot = make_bot(tmp_path, issue_drafts_auto_file=True)
+    monkeypatch.setattr(issue_drafts.shutil, "which", lambda name: "/usr/bin/gh")
+    fake_gh(monkeypatch, (0, "https://github.com/hoopsmc/Chaos-Redux/issues/400\n", ""))
+
+    async def lookup(*args, **kwargs):
+        return True, [], ""
+
+    async def review(*args, **kwargs):
+        return True, "APPROVED: clear", None
+
+    audits: list[dict] = []
+
+    async def audit(**kwargs):
+        audits.append(kwargs)
+
+    monkeypatch.setattr(bot_module, "find_similar_github_issues", lookup)
+    monkeypatch.setattr(bot_module, "ai_review_issue_report", review)
+    bot.store = SimpleNamespace(audit=audit)
+    ok, result, _title = asyncio.run(bot_module.submit_validated_issue(
+        bot, actor_id=MEMBER_ID, guild_id=7, channel_id=MEMBER_CHANNEL, reporter="marigold#0001", issue_type="crash",
+        title="Game closes on the new event", description="The game closes when the event fires in 1950.",
+        error_log_lines=r"crash in C:\Users\marigold\Documents\Paradox", project_key="chaos-redux",
+        relaxed=True,
+    ))
+    assert ok and result == "https://github.com/hoopsmc/Chaos-Redux/issues/400"
+    draft = bot.issue_draft_store.get(1)
+    assert draft["state"] == "filed"
+    # the ephemeral confirmation carries the link; no DM and no channel post
+    assert bot.dms == [] and bot.channels[MEMBER_CHANNEL].sent == []

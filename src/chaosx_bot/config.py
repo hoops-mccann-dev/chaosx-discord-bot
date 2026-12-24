@@ -352,17 +352,22 @@ class Settings(BaseSettings):
     )
     auto_issue_enabled: bool = Field(
         default=True,
-        description="After a support answer, check whether the member reported a bug or an idea and draft an issue for "
-        "the owner's review (issue_drafts.py); nothing is filed without the owner",
+        description="After a support answer, check whether the member reported a bug or an idea and file an issue "
+        "for it (issue_drafts.py); issue_drafts_auto_file decides whether the bot files it itself",
     )
     issue_drafts_enabled: bool = Field(
         default=True,
-        description="Member reports (messages and /report) become issue drafts the owner files with one click; false "
-        "turns the whole feature off",
+        description="Member reports (messages and /report) become GitHub issues; false turns the whole feature off",
+    )
+    issue_drafts_auto_file: bool = Field(
+        default=True,
+        description="File a recognised report as a GitHub issue right away (Hoops, 2026-12-24); false posts it to the "
+        "review channel for the owner's File click instead",
     )
     issue_drafts_channel_id: int = Field(
         default=0,
-        description="Private channel where issue drafts wait for the owner's File, Edit or Discard; 0 keeps drafts off",
+        description="Private channel that logs every issue the bot wrote, and where a failed filing waits for the "
+        "owner's File, Edit or Discard; 0 keeps the whole feature off",
     )
     issue_drafts_member_daily_cap: int = Field(
         default=3, ge=0, le=50, description="Issue drafts per member per UTC day"

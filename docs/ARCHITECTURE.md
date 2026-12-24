@@ -30,8 +30,9 @@
 - `/admin ask` follow-up memory must remain private, owner-scoped, channel/thread-scoped, and resettable with `reset context`.
 - Do not create/delete/rename/reorder channels or roles from generic public `/ask` output.
 - Do not create announcements, scheduled events, or PRs without a preview + owner confirmation flow.
-- Public `/issue` and `/report` never create GitHub issues themselves: while issue drafts are on, a report becomes a draft
-  that only the owner files (see Member reports become owner-reviewed drafts).
+- Public `/issue` and `/report` file a GitHub issue only after validation and the duplicate check; the bot files the
+  report itself (Hoops, 2026-12-24), falling back to the owner's File click when filing fails (see Member reports
+  become GitHub issues).
 
 ## Current command shape
 
@@ -136,10 +137,12 @@ These are behavioural contracts, not cosmetic preferences; each has tests.
   stops counting, deletes the unsent counts and empties the outbox. `/usage-data` shows the privacy note; `action:opt-out`
   removes the member's unsent questions and keeps future ones out, `action:opt-in` undoes it.
 
-## Member reports become owner-reviewed drafts (2026-12-20)
+## Member reports become GitHub issues (2026-12-24; owner-reviewed drafts 2026-12-20)
 
-The maintainer's rule: the bot files nothing publicly by itself. A member's report becomes a draft, the draft waits in
-one private channel, and one click from the owner files it (`issue_drafts.py`).
+Hoops, 2026-12-24: the bot files the issues it finds itself — no approval click. A recognised report is filed as an issue
+(or a comment on the open duplicate) right away (`issue_drafts.py`); every filing is logged in the private channel, and a
+filing that fails waits there for the owner's File, Edit or Discard. `CHAOSX_ISSUE_DRAFTS_AUTO_FILE=false` restores the
+owner-review-only flow.
 
 - **Recognition.** A member's message anywhere in the server passes a cheap word gate (a bug or idea word and a
   project word) before one model call classifies it: report or not, bug or enhancement, which project. In #help-center
@@ -149,16 +152,18 @@ one private channel, and one click from the owner files it (`issue_drafts.py`).
   `issue_drafts.DEFAULT_ROUTES`, every name checked with `gh repo view` on 2026-12-20).
 - **Duplicates.** The target repository's open issues are searched first (GitHub search, then the similarity scan).
   A likely match becomes a draft comment on that issue. A failed search is flagged on the draft.
-- **Review.** The draft is an embed in `CHAOSX_ISSUE_DRAFTS_CHANNEL_ID` with the repository, the kind and label, the
-  text and a link to the member's message. File, Edit and Discard are `cxdraft:*` dynamic buttons that check the owner
-  id before anything else. File runs `gh issue create --label <kind>` (or `gh issue comment`) with the host's `gh`
-  sign-in, records the issue for the fixed-issue follow-up and answers the member with the link: a reply to their
-  message, or a DM for `/report` and the `/issue` form. Discard tells nobody.
+- **Filing.** With auto-file on, the draft is filed at once with `gh issue create --label <kind>` (or
+  `gh issue comment`) using the host's `gh` sign-in, recorded for the fixed-issue follow-up and the member is answered
+  with the link: a reply to their message in the channel, or the ephemeral `/report` and `/issue` form reply. Every
+  filing is posted to `CHAOSX_ISSUE_DRAFTS_CHANNEL_ID` as a button-less record. A failed filing becomes the review
+  draft: an embed in that channel with File, Edit and Discard (`cxdraft:*` dynamic buttons, owner id checked first).
+  Discard tells nobody.
 - **Privacy.** The model sees only the public message and the bot's public answer. DMs are never drafted, and the
   accounts service's setup state never reaches this path. Drafts and owner edits are scrubbed of home-folder user
   names, emails, mentions, Discord ids and tokens, and a draft that still holds one is not made or not filed.
 - **Limits and switches.** `CHAOSX_ISSUE_DRAFTS_MEMBER_DAILY_CAP` (3) and `CHAOSX_ISSUE_DRAFTS_DAILY_CAP` (20) count
-  drafts per UTC day. The feature is off while `CHAOSX_ISSUE_DRAFTS_ENABLED` is false, the channel id is 0, or `gh` is
+  drafts per UTC day. `CHAOSX_ISSUE_DRAFTS_AUTO_FILE` (true) files immediately; false keeps every draft for the
+  owner's click. The feature is off while `CHAOSX_ISSUE_DRAFTS_ENABLED` is false, the channel id is 0, or `gh` is
   missing. With it off, the support path files nothing and the `/issue` form keeps its direct filing.
 - **Not covered.** Tool-fault filing (`tool_faults.auto_file`, signatures and counts only, no member text) keeps its own
   switch, `CHAOSX_FAULT_REPORT_AUTO`.

@@ -515,7 +515,7 @@ def review_embed(draft: dict[str, Any]) -> discord.Embed:
     if draft.get("note"):
         status += f"\n{draft['note']}"
     embed.add_field(name="State", value=status[:1000], inline=False)
-    embed.set_footer(text=f"Draft #{draft['id']} · nothing is public until File")
+    embed.set_footer(text=f"Draft #{draft['id']} · " + ("filed" if state == "filed" else "nothing is public until File"))
     return embed
 
 
@@ -627,7 +627,7 @@ async def handle_button(bot: Any, interaction: discord.Interaction, *, act: str,
         await interaction.followup.send(text, ephemeral=True)
 
 
-async def file_draft(bot: Any, draft_id: int, *, run: Runner | None = None) -> tuple[bool, str]:
+async def file_draft(bot: Any, draft_id: int, *, run: Runner | None = None, notify: bool = True) -> tuple[bool, str]:
     """Create the issue or the comment, record it for the follow-up loop and answer the member."""
     store: DraftStore = bot.issue_draft_store
     if not store.claim(draft_id, from_state="pending", to_state="filing"):
@@ -658,7 +658,8 @@ async def file_draft(bot: Any, draft_id: int, *, run: Runner | None = None) -> t
         with contextlib.suppress(Exception):
             await award(user_id=int(draft["member_id"]), kind="bug_report", ref=f"issue-draft:{url}",
                 guild_id=draft.get("guild_id"), channel_id=draft.get("channel_id"))
-    await notify_member(bot, draft, url)
+    if notify:
+        await notify_member(bot, draft, url)
     return True, url
 
 
@@ -700,12 +701,13 @@ async def notify_member(bot: Any, draft: dict[str, Any], url: str) -> bool:
 
 @dataclass(frozen=True)
 class Outcome:
-    status: str  # off | capped | none | question | privacy | lookup-failed | drafted
+    status: str  # off | capped | none | question | privacy | lookup-failed | filed | drafted
     reason: str = ""
     question: str = ""
     draft_id: int = 0
     project_key: str = ""
     kind: str = ""
+    url: str = ""
 
 
 Complete = Callable[[str, str, int], Awaitable[str]]
@@ -730,7 +732,7 @@ async def recognise(
     playbook: str = "",
     gh_path: str | None | bool = None,
 ) -> Outcome:
-    """Classify one report and, when it is one, make a draft and post it for the owner. Never files anything."""
+    """Classify one report and, when it is one, file it as an issue (auto-file on) or post a draft for the owner."""
     settings = bot.settings
     ready, why = readiness(settings, gh_path=gh_path)
     if not ready:
@@ -777,9 +779,25 @@ async def recognise(
         row.update(action="comment", target_number=int(duplicate.number), target_url=str(duplicate.url),
             body=comment_text(decision.data, kind=decision.kind))
     draft_id = store.add(**row)
+    return await _finish_draft(bot, draft_id, project_key=decision.project_key, kind=decision.kind,
+        notify=(source == "message"))
+
+
+async def _finish_draft(bot: Any, draft_id: int, *, project_key: str, kind: str, notify: bool) -> Outcome:
+    """File the draft now (Hoops, 2026-12-24: the bot files what it finds itself, no approval), and let a failed
+    filing fall back to the review channel where the owner can press File or Edit."""
+    store: DraftStore = bot.issue_draft_store
+    draft = store.get(draft_id) or {}
+    action = str(draft.get("action") or "issue")
+    if bool(getattr(bot.settings, "issue_drafts_auto_file", True)):
+        ok, _text = await file_draft(bot, draft_id, notify=notify)
+        if ok:
+            draft = store.get(draft_id) or draft
+            await post_record(bot, draft_id)
+            return Outcome("filed", action, draft_id=draft_id, project_key=project_key, kind=kind,
+                url=str(draft.get("result_url") or ""))
     await post_review(bot, draft_id)
-    return Outcome("drafted", "comment" if duplicate is not None else "issue", draft_id=draft_id,
-        project_key=decision.project_key, kind=decision.kind)
+    return Outcome("drafted", action, draft_id=draft_id, project_key=project_key, kind=kind)
 
 
 REVIEW_TEXT = ("Thanks! Your report went to the maintainer for review. I'll send you the GitHub link once it is filed.")
@@ -791,6 +809,9 @@ def question_text(question: str) -> str:
 
 def report_reply(outcome: Outcome) -> str:
     """The private answer to ``/report``. A draft never says more than that it went to review."""
+    if outcome.status == "filed":
+        return member_text({"project_key": outcome.project_key, "kind": outcome.kind, "action": outcome.reason},
+            outcome.url)
     if outcome.status == "drafted":
         return REVIEW_TEXT
     if outcome.status == "question":
@@ -840,8 +861,25 @@ async def draft_from_form(bot: Any, *, member_id: int, guild_id: int | None, cha
     draft_id = store.add(member_id=int(member_id), guild_id=guild_id, channel_id=int(channel_id or 0),
         message_id=None, jump_url="", source="form", kind=kind, project_key=project_key, repo=repo,
         title=clean_title, body=body, action="issue")
-    await post_review(bot, draft_id)
-    return Outcome("drafted", "issue", draft_id=draft_id, project_key=project_key, kind=kind)
+    return await _finish_draft(bot, draft_id, project_key=project_key, kind=kind, notify=False)
+
+
+async def post_record(bot: Any, draft_id: int) -> bool:
+    """Log a bot-filed issue in the review channel; no buttons, nothing to approve."""
+    store: DraftStore = bot.issue_draft_store
+    draft = store.get(draft_id)
+    channel_id = int(getattr(bot.settings, "issue_drafts_channel_id", 0) or 0)
+    if draft is None or not channel_id:
+        return False
+    channel = bot.get_channel(channel_id)
+    try:
+        if channel is None:
+            channel = await bot.fetch_channel(channel_id)
+        await channel.send(embed=review_embed(draft), allowed_mentions=discord.AllowedMentions.none())
+    except Exception as exc:
+        print(f"[issue-drafts] could not log filed issue #{draft_id}: {type(exc).__name__}", flush=True)
+        return False
+    return True
 
 
 async def post_review(bot: Any, draft_id: int) -> bool:
