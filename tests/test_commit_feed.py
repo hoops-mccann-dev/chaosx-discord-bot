@@ -46,9 +46,13 @@ def _repos() -> list[commit_feed.FeedRepo]:
 def test_repo_list_is_config_driven_and_covers_the_ecosystem():
     default = {r.full_name: r.label for r in commit_feed.parse_repos(Settings().commit_feed_repos)}
     for repo in ("Chaos-Redux", "zin", "HOI4-Mod-Setup", "Agentic-HOI4-Modding", "hoi4-agent-tools",
-                 "HOI4-Live-Tools", "hoi4-imagegen-mcp", "chaosx-discord-bot", "ChaosX-Music"):
+                 "HOI4-Live-Tools", "hoi4-imagegen-mcp", "chaosx-discord-bot", "ChaosX-Music",
+                 "hoi4-engine-accelerator", "hoi4-script-extender", "hoi4-blender-tools"):
         assert f"hoopsmc/{repo}" in default
     assert default["hoopsmc/HOI4-Mod-Setup"] == "HOI4 Agentic Setup"
+    assert default["hoopsmc/hoi4-script-extender"] == "HOI4 Script Extender"
+    assert default["hoopsmc/hoi4-blender-tools"] == "HOI4 Blender Tools"
+    assert default["hoopsmc/hoi4-engine-accelerator"] == "HOI4 Engine Accelerator"
     for unrelated in ("tennis-ref-app", "form-pilot", "appsea", "ai-video-editor", "OpenSwarm", "hoi4-live-log"):
         assert f"hoopsmc/{unrelated}" not in default
     parsed = commit_feed.parse_repos(" a/b = Bee ,a/b,c/d,,bad ")

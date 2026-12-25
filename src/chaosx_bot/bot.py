@@ -337,6 +337,7 @@ from .routine_posts import (
     DIGEST_WINDOW_DAYS,
     ISSUE_FOLLOWUP,
     RELEASE_POSTS,
+    REPO_COVERAGE,
     ROUTINE_POSTS,
     SERVER_INTEL,
     TOOL_RELEASES,
@@ -398,6 +399,7 @@ from . import commit_feed
 from . import social_feed
 from . import topic_guides
 from . import issue_drafts
+from . import repo_coverage
 from . import feedback_loop
 from .answer_panel import build_answer_panel, suggest_actions
 from .grounding import citations, is_ungrounded_refusal, unverified_citations
@@ -4022,6 +4024,7 @@ class ChaosXBot(discord.Client):
                 hour_utc=self.settings.intel_digest_hour_utc,
             ),
             ISSUE_FOLLOWUP,
+            REPO_COVERAGE,
         ]
 
     def _reserved_channel_reason(self, channel_id: int | None) -> str | None:
@@ -4047,6 +4050,9 @@ class ChaosXBot(discord.Client):
             return self.settings.automation_reminder_channel_id
         if spec.name == ISSUE_FOLLOWUP.name:
             return None  # DMs to the reporter only; never a channel
+        if spec.name == REPO_COVERAGE.name:
+            # Private by rule: the owner's DM, with the private moderator/automation channel as the only fallback.
+            return self.settings.automation_reminder_channel_id
         return self.settings.routine_posts_channel_id
 
     async def _run_playtest_automation(self) -> list[str]:
@@ -6277,6 +6283,9 @@ class ChaosXBot(discord.Client):
             if spec.name == ISSUE_FOLLOWUP.name:
                 results.append(await self._run_issue_followup(spec, preview=preview))
                 continue
+            if spec.name == REPO_COVERAGE.name:
+                results.append(await self._run_repo_coverage(spec, state=state, preview=preview))
+                continue
             if spec.kind == "weekly":
                 if spec.name == SERVER_INTEL.name:
                     results.append(await self._post_server_intel(spec, preview=preview))
@@ -6310,6 +6319,66 @@ class ChaosXBot(discord.Client):
             return "closed"
         except discord.HTTPException:
             return "error"
+
+    async def _run_repo_coverage(
+        self, spec: RoutinePostSpec, *, state: dict[str, Any], preview: bool
+    ) -> RoutinePostResult:
+        """Once a day: compare hoopsmc's public, non-archived repositories with the bot's four registries.
+
+        A repository no registry lists is named to the owner privately (DM, or the private automation channel
+        when DMs are closed) and once: the notified set lives in this routine's state detail. Nothing here can
+        ever reach a public channel (Hoops, 2026-12-25: "tell me privately ... Never post an unknown repository
+        in public by yourself").
+        """
+        now = utcnow().isoformat()
+        try:
+            already = {
+                str(name).lower()
+                for name in json.loads(str(state.get("detail") or "{}")).get("notified", [])
+            }
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            already = set()
+        report = await repo_coverage.check(self.settings)
+        if not report["ok"]:
+            if not preview:
+                await self.store.record_routine_post(
+                    spec.name, checked_at=now, status="error", detail=json.dumps({"notified": sorted(already)})
+                )
+            return RoutinePostResult(name=spec.name, action="error", detail=f"repository list failed: {report['error']}")
+        missing = report["missing"]
+        fresh = [row for row in missing if row["full_name"].lower() not in already]
+        if not fresh:
+            if not preview:
+                await self.store.record_routine_post(
+                    spec.name, checked_at=now, status="unchanged", detail=json.dumps({"notified": sorted(already)})
+                )
+            return RoutinePostResult(
+                name=spec.name, action="unchanged", detail=f"{len(missing)} unregistered public repo(s), none new"
+            )
+        text = repo_coverage.missing_message(fresh, owner_name=report["owner"])
+        result = await self._deliver_routine_post(spec, text=text, preview=preview)
+        if preview:
+            return result
+        posted = result.action == "posted"
+        notified = sorted(already | {row["full_name"].lower() for row in fresh}) if posted else sorted(already)
+        await self.store.record_routine_post(
+            spec.name,
+            checked_at=now,
+            posted_at=now if posted else "",
+            channel_id=str(result.channel_id or ""),
+            message_id=str(result.message_id or ""),
+            status="posted" if posted else result.action,
+            detail=json.dumps({"notified": notified}),
+        )
+        if posted:
+            await self.store.audit(
+                actor_id=int(self.settings.owner_id or 0),
+                guild_id=self.settings.allowed_guild_id,
+                channel_id=result.channel_id,
+                command=f"automation {spec.name}",
+                summary=f"named {len(fresh)} unregistered repo(s): {', '.join(row['name'] for row in fresh)}",
+            )
+        return result
 
     async def _run_issue_followup(self, spec: RoutinePostSpec, *, preview: bool) -> RoutinePostResult:
         """Tell reporters once when an issue they filed from Discord is closed as completed (DM only)."""

@@ -50,6 +50,9 @@ DEFAULT_ROUTES = ",".join([
     "imagegen=hoopsmc/hoi4-imagegen-mcp",
     "agentic-modding=hoopsmc/Agentic-HOI4-Modding",
     "live-tools=hoopsmc/HOI4-Live-Tools",
+    "script-extender=hoopsmc/hoi4-script-extender",
+    "blender-tools=hoopsmc/hoi4-blender-tools",
+    "engine-accelerator=hoopsmc/hoi4-engine-accelerator",
     "hoi4-factory=hoopsmc/hoi4-factory",
     "chaosx=hoopsmc/chaosx-discord-bot",
     "chaos-redux=hoopsmc/Chaos-Redux",
@@ -63,6 +66,9 @@ COVERS = {
     "imagegen": "HOI4 Imagegen: the MCP server that makes portraits, icons and other game images",
     "agentic-modding": "Agentic HOI4 Modding: the modding kit (skills, guidance, checks) and the 3D unit workflow",
     "live-tools": "HOI4 Live Tools: the MCP server that starts the game and drives it live for tests",
+    "script-extender": "HOI4 Script Extender: the Windows script extender that adds new script features to HOI4 mods",
+    "blender-tools": "HOI4 Blender Tools: the Blender add-on that opens, edits, checks and exports Hearts of Iron IV models and animations",
+    "engine-accelerator": "HOI4 Engine Accelerator: speeds up the Hearts of Iron IV simulation for testing on Windows, macOS and Linux",
     "hoi4-factory": "HOI4 Factory: the website, the docs site, sign-in and member accounts",
     "chaosx": "ChaosX: this Discord bot itself (its answers, commands, panels)",
     "chaos-redux": "Chaos Redux: the HOI4 mod (events, focuses, balance, crashes in the game)",
@@ -111,7 +117,8 @@ _IDEA_WORDS = re.compile(
 )
 _TOOL_WORDS = re.compile(
     r"\b(agentic setup|mod setup|setup app|installer|agent tools|mcp|imagegen|image ?gen|live tools|kit|"
-    r"agentic modding|3d|website|hoi4 ?factory|docs site|account|sign[ -]?in|log[ -]?in|chaosx|the bot|"
+    r"agentic modding|script extender|blender(?: tools)?|engine accelerator|accelerator|"
+    r"3d|website|hoi4 ?factory|docs site|account|sign[ -]?in|log[ -]?in|chaosx|the bot|"
     r"chaos redux|portraits?|comfyui)\b",
     re.IGNORECASE,
 )

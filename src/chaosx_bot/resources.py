@@ -91,6 +91,24 @@ OFFICIAL_RESOURCES: tuple[Resource, ...] = (
         when="identity-preserving portrait workflows for ComfyUI",
     ),
     Resource(
+        key="hoi4-script-extender",
+        label="HOI4 Script Extender (new script features for HOI4 mods)",
+        url="https://github.com/hoopsmc/hoi4-script-extender",
+        when="mods reacting to battles, closing borders or changing the ground with ordinary script (Windows, single player)",
+    ),
+    Resource(
+        key="hoi4-blender-tools",
+        label="HOI4 Blender Tools (models and animations in Blender)",
+        url="https://github.com/hoopsmc/hoi4-blender-tools",
+        when="opening, editing, checking and exporting Hearts of Iron IV models and animations in Blender",
+    ),
+    Resource(
+        key="hoi4-engine-accelerator",
+        label="HOI4 Engine Accelerator (faster simulation for testing)",
+        url="https://github.com/hoopsmc/hoi4-engine-accelerator",
+        when="speeding up Hearts of Iron IV's simulation while testing a mod (Windows, macOS, Linux)",
+    ),
+    Resource(
         key="discord",
         label="Community Discord",
         url="https://discord.gg/rAXesGcT2t",

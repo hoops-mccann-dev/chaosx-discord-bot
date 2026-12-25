@@ -28,6 +28,9 @@ PROJECTS: tuple[Project, ...] = (
     Project("imagegen", "hoi4-imagegen (MCP)", "hoopsmc/hoi4-imagegen-mcp", "tool", "Error text or the agent's tool output"),
     Project("comfyui-portraits", "ComfyUI HOI4 portraits", "hoopsmc/comfyui-hoi4-portraits", "tool", "ComfyUI console error text"),
     Project("agentic-modding", "Agentic HOI4 Modding (skills & workflow)", "hoopsmc/Agentic-HOI4-Modding", "tool", "Error text or what the agent did"),
+    Project("script-extender", "HOI4 Script Extender", "hoopsmc/hoi4-script-extender", "tool", "Extender log and game version"),
+    Project("blender-tools", "HOI4 Blender Tools", "hoopsmc/hoi4-blender-tools", "tool", "Blender version and error text"),
+    Project("engine-accelerator", "HOI4 Engine Accelerator", "hoopsmc/hoi4-engine-accelerator", "tool", "Accelerator log and game version"),
     Project("hoi4-factory", "HOI4 Factory (website and accounts)", "hoopsmc/hoi4-factory", "site", "What the page showed (or the error)", announce_releases=False),
     Project("chaosx", "ChaosX bot", "hoopsmc/chaosx-discord-bot", "bot", "What ChaosX replied (or the error)", announce_releases=False),
 )

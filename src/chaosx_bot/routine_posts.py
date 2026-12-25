@@ -91,13 +91,28 @@ TOOL_RELEASES = RoutinePostSpec(
     name="routine_tool_releases",
     label="Tool release announcements",
     description=(
-        "Posts a short announcement in #updates when one of the modding tools (Agentic Setup, Agent Tools, Live Tools, "
-        "hoi4-imagegen, ComfyUI portraits, Agentic HOI4 Modding) publishes a new GitHub release. First run records "
-        "the current releases as the baseline and stays quiet."
+        "Posts a short announcement in #updates when one of the modding tools (Agentic Setup, Agent Tools, Live "
+        "Tools, Script Extender, Blender Tools, Engine Accelerator, hoi4-imagegen, ComfyUI portraits, Agentic "
+        "HOI4 Modding) publishes a new GitHub release. First run records the current releases as the baseline "
+        "and stays quiet."
     ),
     kind="release",
     interval_hours=3,
     channel_setting="routine_release_channel_id",
+)
+
+REPO_COVERAGE = RoutinePostSpec(
+    name="routine_repo_coverage",
+    label="Unregistered repository check",
+    description=(
+        "Daily private check: compares Hoops' public, non-archived repositories under hoopsmc with the bot's "
+        "registries (commit feed, release announcements, /issue routes, official links). A repository no list "
+        "covers is named to him by DM once, with its link; nothing is ever posted publicly."
+    ),
+    kind="interval",
+    interval_hours=24,
+    channel_setting="owner_dm",
+    delivery="owner_dm",
 )
 
 ISSUE_FOLLOWUP = RoutinePostSpec(
@@ -119,6 +134,7 @@ ROUTINE_POSTS: tuple[RoutinePostSpec, ...] = (
     TOOL_RELEASES,
     SERVER_INTEL,
     ISSUE_FOLLOWUP,
+    REPO_COVERAGE,
 )
 
 DIGEST_WINDOW_DAYS = 7
